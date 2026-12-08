@@ -200,7 +200,7 @@
             </LinearLayout>
 
             <LinearLayout android:layout_width="match_parent" android:layout_height="46dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="14dp">
-                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="自动加载活动海报" android:textSize="14sp" />
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="详情页自动加载海报" android:textSize="14sp" />
                 <Switch android:id="@+id/switchImageAutoLoad" android:layout_width="wrap_content" android:layout_height="wrap_content" />
             </LinearLayout>
 
@@ -209,12 +209,53 @@
                 <Switch android:id="@+id/switchAutoRefresh" android:layout_width="wrap_content" android:layout_height="wrap_content" />
             </LinearLayout>
 
+            <LinearLayout android:layout_width="match_parent" android:layout_height="46dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="14dp">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="列表补全活动详情（时间/地点/学分）" android:textSize="14sp" />
+                <Switch android:id="@+id/switchEnrichDetail" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+            </LinearLayout>
+
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingHorizontal="14dp"
                 android:paddingBottom="10dp"
-                android:text="低功耗、关闭精确闹钟或关闭唤醒锁会降低耗电，但可能延迟或漏掉锁屏扫描；自动加载海报关闭后列表和详情不下载图片。"
+                android:text="低功耗、关闭精确闹钟或关闭唤醒锁会降低耗电，但可能延迟或漏掉锁屏扫描；列表补全活动详情会额外请求接口，低功耗模式下自动停用，结果缓存 12 小时。"
+                android:textColor="@color/text_hint"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 活动排序 -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="活动排序"
+            android:textSize="12sp"
+            android:textColor="@color/text_hint"
+            android:layout_marginBottom="6dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@color/white"
+            android:layout_marginBottom="16dp">
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="46dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="14dp">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="主排序（优先）" android:textSize="14sp" />
+                <Spinner android:id="@+id/spinnerSortPrimary" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+            </LinearLayout>
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="46dp" android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="14dp">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="次排序" android:textSize="14sp" />
+                <Spinner android:id="@+id/spinnerSortSecondary" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingHorizontal="14dp"
+                android:paddingBottom="10dp"
+                android:text="活动开始时间与发布时间都可作为排序依据，缺少时间的活动排在最后；开屏默认展示“未报名”的活动。"
                 android:textColor="@color/text_hint"
                 android:textSize="12sp" />
         </LinearLayout>

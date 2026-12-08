@@ -34,6 +34,20 @@ public class PrefsManager {
     private static final String KEY_SCAN_WAKELOCK = "scan_wakelock";
     private static final String KEY_IMAGE_AUTO_LOAD = "image_auto_load";
     private static final String KEY_AUTO_REFRESH = "auto_refresh";
+    private static final String KEY_PENDING_UPDATE_PATH = "pending_update_path";
+    private static final String KEY_SORT_PRIMARY = "sort_primary";
+    private static final String KEY_SORT_SECONDARY = "sort_secondary";
+    private static final String KEY_DETAIL_CACHE = "detail_cache";
+    private static final String KEY_ENRICH_DETAIL = "enrich_detail";
+
+    /** 排序方式：活动开始时间（早→晚） */
+    public static final int SORT_ACTIVITY_ASC = 0;
+    /** 排序方式：活动开始时间（晚→早） */
+    public static final int SORT_ACTIVITY_DESC = 1;
+    /** 排序方式：发布时间（新→旧） */
+    public static final int SORT_PUBLISH_DESC = 2;
+    /** 排序方式：发布时间（旧→新） */
+    public static final int SORT_PUBLISH_ASC = 3;
 
     private final SharedPreferences prefs;
 
@@ -130,6 +144,31 @@ public class PrefsManager {
 
     public boolean isAutoRefreshOnOpen() { return prefs.getBoolean(KEY_AUTO_REFRESH, true); }
     public void setAutoRefreshOnOpen(boolean v) { prefs.edit().putBoolean(KEY_AUTO_REFRESH, v).apply(); }
+
+    public String getPendingUpdatePath() { return prefs.getString(KEY_PENDING_UPDATE_PATH, ""); }
+    public void setPendingUpdatePath(String path) {
+        prefs.edit().putString(KEY_PENDING_UPDATE_PATH, path == null ? "" : path).apply();
+    }
+
+    /** 主排序方式，默认按活动开始时间从早到晚 */
+    public int getSortPrimary() { return prefs.getInt(KEY_SORT_PRIMARY, SORT_ACTIVITY_ASC); }
+    public void setSortPrimary(int value) { prefs.edit().putInt(KEY_SORT_PRIMARY, value).apply(); }
+
+    /** 次排序方式，默认按发布时间从新到旧 */
+    public int getSortSecondary() { return prefs.getInt(KEY_SORT_SECONDARY, SORT_PUBLISH_DESC); }
+    public void setSortSecondary(int value) { prefs.edit().putInt(KEY_SORT_SECONDARY, value).apply(); }
+
+    /** 活动详情缓存（活动时间/签到/学分/地点），JSON */
+    public String getDetailCache() { return prefs.getString(KEY_DETAIL_CACHE, ""); }
+    public void setDetailCache(String value) {
+        prefs.edit().putString(KEY_DETAIL_CACHE, value == null ? "" : value).apply();
+    }
+
+    /** 是否在列表中补全活动详情（会额外请求详情接口） */
+    public boolean isEnrichDetailEnabled() { return prefs.getBoolean(KEY_ENRICH_DETAIL, true); }
+    public void setEnrichDetailEnabled(boolean v) {
+        prefs.edit().putBoolean(KEY_ENRICH_DETAIL, v).apply();
+    }
 
     public String getAuthState() { return prefs.getString(KEY_AUTH_STATE, "valid"); }
     public void setAuthState(String state) { prefs.edit().putString(KEY_AUTH_STATE, state).apply(); }

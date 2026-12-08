@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.AlertDialog;
 import android.app.ProgressDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -27,7 +28,6 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.Spinner;
@@ -47,9 +47,11 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 主 Activity
@@ -58,6 +60,7 @@ import java.util.Locale;
  */
 public class MainActivity extends AppCompatActivity {
     public static final String EXTRA_RECOVER_SESSION = "recover_session";
+    public static final String EXTRA_INSTALL_UPDATE = "install_update";
     private static final String TAG = "MainActivity";
     private static final int REQ_NOTIFICATION = 100;
     private static final int REQ_INSTALL_UNKNOWN = 101;
@@ -76,18 +79,31 @@ public class MainActivity extends AppCompatActivity {
     private SwipeRefreshLayout swipeRefresh;
     private LinearLayout activityListContainer;
     private TextView tvEmpty, tvPageInfo, tvSquareMonitor;
-    private String currentFilter = "全部";
+    private String currentFilter = "未报名";
     private String searchKeyword = "";
     private List<ActivityRepository.ActivityItem> allActivities = new ArrayList<>();
+    /** 当前筛选后展示的活动，详情补全只针对这些条目 */
+    private List<ActivityRepository.ActivityItem> visibleActivities = new ArrayList<>();
     private List<String> newActivityIds = new ArrayList<>();
 
     private boolean destroyed = false;
     private boolean firstResume = true;
     private boolean manualScanning = false;
+    /** 详情补全状态 */
+    private boolean enrichRunning = false;
+    private boolean enrichPending = false;
+    private int enrichRetry = 0;
     private File pendingUpdateApk;
+    private ProgressDialog updateDialog;
+    private final AtomicBoolean updateCanceled = new AtomicBoolean(false);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final int[] gradients = {R.drawable.grad_blue, R.drawable.grad_purple,
-            R.drawable.grad_green, R.drawable.grad_orange};
+    /** 搜索防抖，避免每敲一个字就重建整张列表 */
+    private final Runnable searchRenderTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!destroyed) renderActivities();
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -99,6 +115,10 @@ public class MainActivity extends AppCompatActivity {
             repo = new ActivityRepository(this);
             notif = new NotificationHelper(this);
             notifStore = new NotifStore(this);
+
+            if (getIntent().getBooleanExtra(EXTRA_INSTALL_UPDATE, false)) {
+                mainHandler.postDelayed(this::installPendingUpdate, 500);
+            }
 
             SessionRecoveryManager recovery = SessionRecoveryManager.get(this);
             if (recovery.isManualRequired() || !session.isLoggedIn()) {
@@ -224,6 +244,7 @@ public class MainActivity extends AppCompatActivity {
             // 搜索
             btnSearch.setOnClickListener(v -> {
                 searchKeyword = etSearch.getText().toString().trim();
+                mainHandler.removeCallbacks(searchRenderTask);
                 renderActivities();
             });
             etSearch.addTextChangedListener(new TextWatcher() {
@@ -231,7 +252,8 @@ public class MainActivity extends AppCompatActivity {
                 public void onTextChanged(CharSequence s, int a, int b, int c) { }
                 public void afterTextChanged(Editable s) {
                     searchKeyword = s.toString().trim();
-                    renderActivities();
+                    mainHandler.removeCallbacks(searchRenderTask);
+                    mainHandler.postDelayed(searchRenderTask, 250);
                 }
             });
 
@@ -240,21 +262,20 @@ public class MainActivity extends AppCompatActivity {
                 final int idx = i;
                 tabs.getChildAt(i).setOnClickListener(v -> {
                     currentFilter = ((TextView) v).getText().toString().replaceAll("\\d+", "").trim();
-                    for (int j = 0; j < tabs.getChildCount(); j++) {
-                        TextView t = (TextView) tabs.getChildAt(j);
-                        if (j == idx) {
-                            t.setBackgroundColor(ContextCompat.getColor(this, R.color.primary));
-                            t.setTextColor(Color.WHITE);
-                            t.setTypeface(null, android.graphics.Typeface.BOLD);
-                        } else {
-                            t.setBackgroundColor(ContextCompat.getColor(this, R.color.white));
-                            t.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
-                            t.setTypeface(null, android.graphics.Typeface.NORMAL);
-                        }
-                    }
+                    applyFilterTabStyle(tabs, idx);
                     renderActivities();
                 });
             }
+            // 开屏默认展示"未报名"，高亮对应标签
+            int selectedIndex = 0;
+            for (int i = 0; i < tabs.getChildCount(); i++) {
+                String tabText = ((TextView) tabs.getChildAt(i)).getText().toString();
+                if (tabText.contains(currentFilter)) {
+                    selectedIndex = i;
+                    break;
+                }
+            }
+            applyFilterTabStyle(tabs, selectedIndex);
 
             swipeRefresh.setOnRefreshListener(() -> loadActivities(true));
             contentHost.addView(view, new FrameLayout.LayoutParams(
@@ -273,6 +294,7 @@ public class MainActivity extends AppCompatActivity {
         if (swipeRefresh == null || activityListContainer == null) return;
         if (SessionRecoveryManager.get(this).isPaused()) {
             allActivities = repo.loadFromCache();
+            repo.applyDetailCache(allActivities);
             renderActivities();
             updateSquareMonitorText();
             Toast.makeText(this, "登录已失效，当前显示缓存数据", Toast.LENGTH_SHORT).show();
@@ -280,12 +302,14 @@ public class MainActivity extends AppCompatActivity {
         }
         if (!forceRefresh && !prefs.isAutoRefreshOnOpen()) {
             allActivities = repo.loadFromCache();
+            repo.applyDetailCache(allActivities);
             renderActivities();
             updateSquareMonitorText();
             return;
         }
         if (!isNetworkAvailable() && !forceRefresh) {
             allActivities = repo.loadFromCache();
+            repo.applyDetailCache(allActivities);
             renderActivities();
             Toast.makeText(this, "离线模式：显示缓存数据", Toast.LENGTH_SHORT).show();
             return;
@@ -295,6 +319,7 @@ public class MainActivity extends AppCompatActivity {
             List<ActivityRepository.ActivityItem> items = new ArrayList<>();
             try {
                 items = repo.fetchActivities(null);
+                repo.applyDetailCache(items);
             } catch (Throwable t) {
                 Log.e(TAG, "加载活动失败", t);
             }
@@ -303,9 +328,30 @@ public class MainActivity extends AppCompatActivity {
                 allActivities = result;
                 if (swipeRefresh != null) swipeRefresh.setRefreshing(false);
                 renderActivities();
+                if (enrichRunning) {
+                    enrichPending = true;
+                } else {
+                    startDetailEnrichment();
+                }
                 updateSquareMonitorText();
             });
         }).start();
+    }
+
+    private void applyFilterTabStyle(LinearLayout tabs, int selectedIndex) {
+        if (tabs == null) return;
+        for (int j = 0; j < tabs.getChildCount(); j++) {
+            TextView t = (TextView) tabs.getChildAt(j);
+            if (j == selectedIndex) {
+                t.setBackgroundColor(ContextCompat.getColor(this, R.color.primary));
+                t.setTextColor(Color.WHITE);
+                t.setTypeface(null, android.graphics.Typeface.BOLD);
+            } else {
+                t.setBackgroundColor(ContextCompat.getColor(this, R.color.white));
+                t.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
+                t.setTypeface(null, android.graphics.Typeface.NORMAL);
+            }
+        }
     }
 
     private void renderActivities() {
@@ -318,6 +364,7 @@ public class MainActivity extends AppCompatActivity {
             }
 
             List<ActivityRepository.ActivityItem> filtered = filterActivities();
+            visibleActivities = filtered;
             if (filtered.isEmpty()) {
                 tvEmpty.setVisibility(View.VISIBLE);
                 tvEmpty.setText(searchKeyword.isEmpty() ? "暂无活动" : "未找到匹配的活动");
@@ -357,35 +404,66 @@ public class MainActivity extends AppCompatActivity {
             }
             if (match) result.add(item);
         }
+        sortActivities(result);
         return result;
+    }
+
+    /** 按用户设置的主/次排序方式排列活动 */
+    private void sortActivities(List<ActivityRepository.ActivityItem> list) {
+        if (list == null || list.size() <= 1) return;
+        final int primary = prefs.getSortPrimary();
+        final int secondary = prefs.getSortSecondary();
+        Collections.sort(list, (a, b) -> {
+            int result = compareBySortMode(a, b, primary);
+            if (result != 0) return result;
+            result = compareBySortMode(a, b, secondary);
+            if (result != 0) return result;
+            return a.id.compareTo(b.id);
+        });
+    }
+
+    private static int compareBySortMode(ActivityRepository.ActivityItem a,
+                                         ActivityRepository.ActivityItem b, int mode) {
+        switch (mode) {
+            case PrefsManager.SORT_ACTIVITY_ASC:
+                return compareTimeAsc(a.activityStart, b.activityStart);
+            case PrefsManager.SORT_ACTIVITY_DESC:
+                return compareTimeDesc(a.activityStart, b.activityStart);
+            case PrefsManager.SORT_PUBLISH_DESC:
+                return compareTimeDesc(a.publishTime, b.publishTime);
+            case PrefsManager.SORT_PUBLISH_ASC:
+                return compareTimeAsc(a.publishTime, b.publishTime);
+            default:
+                return 0;
+        }
+    }
+
+    /** 时间升序，缺少时间的排在最后 */
+    private static int compareTimeAsc(long a, long b) {
+        if (a == b) return 0;
+        if (a <= 0) return 1;
+        if (b <= 0) return -1;
+        return a < b ? -1 : 1;
+    }
+
+    /** 时间降序，缺少时间的排在最后 */
+    private static int compareTimeDesc(long a, long b) {
+        if (a == b) return 0;
+        if (a <= 0) return 1;
+        if (b <= 0) return -1;
+        return a > b ? -1 : 1;
     }
 
     private View createActivityCard(ActivityRepository.ActivityItem item, int index) {
         View card = LayoutInflater.from(this).inflate(R.layout.item_activity_card, null);
-        ImageView ivPoster = card.findViewById(R.id.ivPoster);
-        TextView tvPoster = card.findViewById(R.id.tvPosterText);
-        TextView tvBadge = card.findViewById(R.id.tvBadge);
-        TextView tvNew = card.findViewById(R.id.tvNewBadge);
         TextView tvName = card.findViewById(R.id.tvActivityName);
+        TextView tvBadge = card.findViewById(R.id.tvStatusBadge);
         TextView tvBtn = card.findViewById(R.id.tvSignupBtn);
-        TextView tvTypeOrg = card.findViewById(R.id.tvTypeOrg);
-        TextView tvAdmin = card.findViewById(R.id.tvAdmin);
-        TextView tvTime = card.findViewById(R.id.tvTime);
         TextView tvId = card.findViewById(R.id.tvId);
-        FrameLayout poster = card.findViewById(R.id.posterArea);
 
-        poster.setBackgroundResource(gradients[index % gradients.length]);
-        tvPoster.setText(item.name.length() > 12 ? item.name.substring(0, 12) + "…" : item.name);
-        if (prefs.isImageAutoLoad() && item.logoPath != null && !item.logoPath.isEmpty()) {
-            tvPoster.setVisibility(View.GONE);
-            if (ivPoster != null) {
-                ivPoster.setVisibility(View.VISIBLE);
-                ImageLoader.load(ApiClient.imageUrl(item.logoPath), ivPoster);
-            }
-        } else {
-            tvPoster.setVisibility(View.VISIBLE);
-            if (ivPoster != null) ivPoster.setVisibility(View.GONE);
-        }
+        tvName.setText(item.name);
+        tvId.setText("infoId: " + item.id);
+        card.setTag(item.id);
 
         String st = item.status == null ? "" : item.status;
         String badgeText;
@@ -396,12 +474,13 @@ public class MainActivity extends AppCompatActivity {
         else if ("2".equals(st)) { badgeText = "报名失败"; badgeColor = Color.parseColor("#F56C6C"); }
         else if ("3".equals(st)) { badgeText = "取消报名"; badgeColor = Color.parseColor("#909399"); }
         else { badgeText = "活动"; badgeColor = Color.parseColor("#909399"); }
+        if (newActivityIds.contains(item.id)) badgeText = badgeText + " · NEW";
         tvBadge.setText(badgeText);
-        tvBadge.setBackgroundColor(badgeColor);
+        tvBadge.setTextColor(badgeColor);
+        tvBadge.setVisibility(View.VISIBLE);
 
-        if (newActivityIds.contains(item.id)) tvNew.setVisibility(View.VISIBLE);
+        bindActivityInfo(card, item);
 
-        tvName.setText(item.name);
         boolean canRegister = ("4".equals(st) || "3".equals(st))
                 && item.registerFlag && !item.full;
         if ("4".equals(st) && item.full) {
@@ -431,14 +510,102 @@ public class MainActivity extends AppCompatActivity {
         }
         tvBtn.setClickable(true);
 
-        tvTypeOrg.setText("活动类型：" + (item.type.isEmpty() ? "—" : item.type)
-                + "    主办单位：" + (item.org.isEmpty() ? "—" : item.org));
-        tvAdmin.setText("管理人员：" + (item.admin.isEmpty() ? "—" : item.admin));
-        tvTime.setText("报名时间：" + item.signupStart + " ~ " + item.signupEnd);
-        tvId.setText("infoId: " + item.id);
-
         card.setOnClickListener(v -> openDetail(item));
         return card;
+    }
+
+    /** 绑定活动卡片的时间/学分/地点/人数信息 */
+    private void bindActivityInfo(View card, ActivityRepository.ActivityItem item) {
+        if (card == null || item == null) return;
+        TextView tvInfoTime = card.findViewById(R.id.tvInfoTime);
+        TextView tvInfoMeta = card.findViewById(R.id.tvInfoMeta);
+        TextView tvInfoLimit = card.findViewById(R.id.tvInfoLimit);
+        if (tvInfoTime == null) return;
+
+        StringBuilder times = new StringBuilder();
+        if (item.signupText != null && !item.signupText.isEmpty()) {
+            times.append("报名时间：").append(item.signupText);
+        }
+        if (item.activityText != null && !item.activityText.isEmpty()) {
+            if (times.length() > 0) times.append('\n');
+            times.append("活动时间：").append(item.activityText);
+        }
+        if (item.signText != null && !item.signText.isEmpty()) {
+            if (times.length() > 0) times.append('\n');
+            times.append("签到时间：").append(item.signText);
+        }
+        tvInfoTime.setText(times.length() > 0 ? times.toString() : "报名时间：—");
+        tvInfoTime.setVisibility(View.VISIBLE);
+
+        String credits = item.credits == null ? "" : item.credits.trim();
+        String place = item.place == null ? "" : item.place.trim();
+        if (tvInfoMeta != null) {
+            if (credits.isEmpty() && place.isEmpty()) {
+                tvInfoMeta.setVisibility(View.GONE);
+            } else {
+                StringBuilder meta = new StringBuilder();
+                if (!credits.isEmpty()) meta.append("学分：").append(credits);
+                if (!place.isEmpty()) {
+                    if (meta.length() > 0) meta.append("    ");
+                    meta.append("活动地点：").append(place);
+                }
+                tvInfoMeta.setText(meta.toString());
+                tvInfoMeta.setVisibility(View.VISIBLE);
+            }
+        }
+
+        if (tvInfoLimit != null) {
+            String limitText = item.limitText == null ? "" : item.limitText;
+            if (limitText.isEmpty()) {
+                tvInfoLimit.setVisibility(View.GONE);
+            } else {
+                tvInfoLimit.setText(limitText);
+                tvInfoLimit.setTextColor(ContextCompat.getColor(this,
+                        item.full ? R.color.red : R.color.text_secondary));
+                tvInfoLimit.setVisibility(View.VISIBLE);
+            }
+        }
+    }
+
+    /** 后台补全活动详情（活动时间/签到/学分/地点），仅在允许且非低功耗模式下执行 */
+    private void startDetailEnrichment() {
+        if (destroyed || activityListContainer == null) return;
+        if (enrichRunning) return;
+        if (!prefs.isEnrichDetailEnabled() || prefs.isLowPowerMode()) return;
+        if (visibleActivities == null || visibleActivities.isEmpty()) return;
+        if (!activityListContainer.isAttachedToWindow()) {
+            // 界面尚未挂载，稍后重试，避免错过补全
+            if (enrichRetry < 3) {
+                enrichRetry++;
+                mainHandler.postDelayed(this::startDetailEnrichment, 600);
+            }
+            return;
+        }
+        enrichRetry = 0;
+        enrichRunning = true;
+        List<ActivityRepository.ActivityItem> targets = visibleActivities == null
+                || visibleActivities.isEmpty() ? allActivities : visibleActivities;
+        repo.enrichDetails(new ArrayList<>(targets), new ActivityRepository.DetailListener() {
+            @Override
+            public void onDetailUpdated(ActivityRepository.ActivityItem item) {
+                runOnUiThread(() -> {
+                    if (destroyed || activityListContainer == null) return;
+                    View card = activityListContainer.findViewWithTag(item.id);
+                    if (card != null) bindActivityInfo(card, item);
+                });
+            }
+
+            @Override
+            public void onComplete() {
+                runOnUiThread(() -> {
+                    enrichRunning = false;
+                    if (enrichPending) {
+                        enrichPending = false;
+                        startDetailEnrichment();
+                    }
+                });
+            }
+        });
     }
 
     private void openDetail(ActivityRepository.ActivityItem item) {
@@ -556,9 +723,12 @@ public class MainActivity extends AppCompatActivity {
         Switch swScanWakeLock = view.findViewById(R.id.switchScanWakeLock);
         Switch swImageAutoLoad = view.findViewById(R.id.switchImageAutoLoad);
         Switch swAutoRefresh = view.findViewById(R.id.switchAutoRefresh);
+        Switch swEnrichDetail = view.findViewById(R.id.switchEnrichDetail);
         Spinner spinner = view.findViewById(R.id.spinnerInterval);
         Spinner spinnerStart = view.findViewById(R.id.spinnerStartHour);
         Spinner spinnerEnd = view.findViewById(R.id.spinnerEndHour);
+        Spinner spinnerSortPrimary = view.findViewById(R.id.spinnerSortPrimary);
+        Spinner spinnerSortSecondary = view.findViewById(R.id.spinnerSortSecondary);
         TextView tvStatus = view.findViewById(R.id.tvStatusDetail);
         TextView tvSession = view.findViewById(R.id.tvSessionStatus);
         Button btnBattery = view.findViewById(R.id.btnBattery);
@@ -576,6 +746,7 @@ public class MainActivity extends AppCompatActivity {
         swScanWakeLock.setChecked(prefs.isScanWakeLock());
         swImageAutoLoad.setChecked(prefs.isImageAutoLoad());
         swAutoRefresh.setChecked(prefs.isAutoRefreshOnOpen());
+        swEnrichDetail.setChecked(prefs.isEnrichDetailEnabled());
         tvCurrentVersion.setText(localVersionText());
         btnCheckUpdate.setOnClickListener(v -> checkForUpdate(btnCheckUpdate));
 
@@ -607,6 +778,19 @@ public class MainActivity extends AppCompatActivity {
         spinnerStart.setSelection(Math.max(0, Math.min(23, prefs.getStartHour())));
         int endHour = Math.max(1, Math.min(24, prefs.getEndHour()));
         spinnerEnd.setSelection(endHour - 1);
+
+        String[] sortOptions = {"活动开始时间（早→晚）", "活动开始时间（晚→早）",
+                "发布时间（新→旧）", "发布时间（旧→新）"};
+        ArrayAdapter<String> sortAdapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, sortOptions);
+        sortAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinnerSortPrimary.setAdapter(sortAdapter);
+        ArrayAdapter<String> sortAdapter2 = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, sortOptions);
+        sortAdapter2.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinnerSortSecondary.setAdapter(sortAdapter2);
+        spinnerSortPrimary.setSelection(Math.max(0, Math.min(3, prefs.getSortPrimary())));
+        spinnerSortSecondary.setSelection(Math.max(0, Math.min(3, prefs.getSortSecondary())));
 
         tvStatus.setText(settingsStatusText());
         tvSession.setText(sessionText());
@@ -644,6 +828,11 @@ public class MainActivity extends AppCompatActivity {
             prefs.setAutoRefreshOnOpen(v);
             tvStatus.setText(settingsStatusText());
         });
+        swEnrichDetail.setOnCheckedChangeListener((b, v) -> {
+            prefs.setEnrichDetailEnabled(v);
+            tvStatus.setText(settingsStatusText());
+            if (v && !prefs.isLowPowerMode()) startDetailEnrichment();
+        });
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 if (binding[0] || values[pos] == prefs.getScanInterval()) return;
@@ -672,6 +861,22 @@ public class MainActivity extends AppCompatActivity {
             @Override public void onNothingSelected(AdapterView<?> p) { }
         });
         mainHandler.post(() -> binding[0] = false);
+        spinnerSortPrimary.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (binding[0]) return;
+                prefs.setSortPrimary(pos);
+                Toast.makeText(MainActivity.this, "主排序已更新", Toast.LENGTH_SHORT).show();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) { }
+        });
+        spinnerSortSecondary.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+                if (binding[0]) return;
+                prefs.setSortSecondary(pos);
+                Toast.makeText(MainActivity.this, "次排序已更新", Toast.LENGTH_SHORT).show();
+            }
+            @Override public void onNothingSelected(AdapterView<?> p) { }
+        });
         btnScanNow.setOnClickListener(v -> startManualScan(btnScanNow, tvStatus));
         btnBattery.setOnClickListener(v -> {
             try {
@@ -842,22 +1047,57 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    private void dismissUpdateDialog() {
+        try {
+            if (updateDialog != null && updateDialog.isShowing()) {
+                updateDialog.dismiss();
+            }
+        } catch (Throwable ignored) {
+        }
+        updateDialog = null;
+    }
+
     private void downloadUpdate(UpdateRepository.UpdateInfo info) {
-        ProgressDialog dialog = new ProgressDialog(this);
-        dialog.setTitle("正在下载更新");
-        dialog.setMessage(info.assetName);
-        dialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
-        dialog.setMax(100);
-        dialog.setCanceledOnTouchOutside(false);
-        dialog.show();
+        updateCanceled.set(false);
+        dismissUpdateDialog();
+        updateDialog = new ProgressDialog(this);
+        updateDialog.setTitle("正在下载更新");
+        updateDialog.setMessage(info.assetName);
+        updateDialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        updateDialog.setMax(100);
+        updateDialog.setCanceledOnTouchOutside(false);
+        updateDialog.setCancelable(true);
+        updateDialog.setOnCancelListener(d -> {
+            updateCanceled.set(true);
+            Toast.makeText(this, "已取消下载", Toast.LENGTH_SHORT).show();
+        });
+        updateDialog.setButton(DialogInterface.BUTTON_NEGATIVE, "取消",
+                (d, which) -> {
+                    updateCanceled.set(true);
+                    d.dismiss();
+                });
+        updateDialog.show();
 
         new Thread(() -> {
             try {
-                File apk = UpdateRepository.download(this, info, (percent, downloaded, total) ->
-                        runOnUiThread(() -> dialog.setProgress(percent)));
+                File apk = UpdateRepository.download(getApplicationContext(), info,
+                        (percent, downloaded, total) -> {
+                            if (!destroyed && updateDialog != null && updateDialog.isShowing()) {
+                                runOnUiThread(() -> {
+                                    if (updateDialog != null) updateDialog.setProgress(percent);
+                                });
+                            }
+                        }, updateCanceled);
                 runOnUiThread(() -> {
-                    dialog.dismiss();
+                    if (destroyed) {
+                        prefs.setPendingUpdatePath(apk.getAbsolutePath());
+                        notif.showUpdateReady();
+                        return;
+                    }
+                    dismissUpdateDialog();
                     pendingUpdateApk = apk;
+                    prefs.setPendingUpdatePath(apk.getAbsolutePath());
+                    notif.cancelUpdate();
                     if (!UpdateInstaller.canInstall(this)) {
                         new AlertDialog.Builder(this)
                                 .setTitle("需要安装权限")
@@ -874,18 +1114,34 @@ public class MainActivity extends AppCompatActivity {
                         installPendingUpdate();
                     }
                 });
+            } catch (UpdateRepository.DownloadCanceledException e) {
+                runOnUiThread(() -> {
+                    dismissUpdateDialog();
+                    if (!destroyed) {
+                        Toast.makeText(this, "已取消下载", Toast.LENGTH_SHORT).show();
+                    }
+                });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    dialog.dismiss();
-                    Toast.makeText(this,
-                            "下载失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()),
-                            Toast.LENGTH_LONG).show();
+                    dismissUpdateDialog();
+                    if (!destroyed) {
+                        Toast.makeText(this,
+                                "下载失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()),
+                                Toast.LENGTH_LONG).show();
+                    }
                 });
             }
         }).start();
     }
 
     private void installPendingUpdate() {
+        if (pendingUpdateApk == null || !pendingUpdateApk.exists()) {
+            String path = prefs.getPendingUpdatePath();
+            if (path != null && !path.isEmpty()) {
+                File saved = new File(path);
+                if (saved.exists()) pendingUpdateApk = saved;
+            }
+        }
         if (pendingUpdateApk == null || !pendingUpdateApk.exists()) {
             Toast.makeText(this, "安装包不存在，请重新下载", Toast.LENGTH_SHORT).show();
             return;
@@ -894,6 +1150,7 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "仍未授权安装权限", Toast.LENGTH_LONG).show();
             return;
         }
+        notif.cancelUpdate();
         UpdateInstaller.install(this, pendingUpdateApk);
     }
 
@@ -965,6 +1222,9 @@ public class MainActivity extends AppCompatActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent != null && intent.getBooleanExtra(EXTRA_INSTALL_UPDATE, false)) {
+            mainHandler.postDelayed(this::installPendingUpdate, 300);
+        }
         SessionRecoveryManager recovery = SessionRecoveryManager.get(this);
         if (recovery.isManualRequired()) {
             openLogin();
@@ -1001,6 +1261,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        updateCanceled.set(true);
+        dismissUpdateDialog();
         super.onDestroy();
     }
 }

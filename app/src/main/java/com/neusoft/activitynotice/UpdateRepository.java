@@ -15,6 +15,7 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 从 GitHub Releases 检查更新并下载 APK。
@@ -82,8 +83,15 @@ public final class UpdateRepository {
                 info.message = "无法解析版本号：" + tag;
                 return info;
             }
-            info.versionName = parsed[0] + "." + parsed[1];
-            info.versionCode = parsed.length >= 3 ? parsed[2] : 0;
+            int nameParts = Math.min(parsed.length, 3);
+            StringBuilder versionName = new StringBuilder();
+            for (int i = 0; i < nameParts; i++) {
+                if (i > 0) versionName.append('.');
+                versionName.append(parsed[i]);
+            }
+            info.versionName = versionName.toString();
+            // 四段式 tag 才把第四段当作 versionCode，例如 v1.9.2.13
+            info.versionCode = parsed.length >= 4 ? parsed[3] : 0;
 
             JSONArray assets = release.optJSONArray("assets");
             if (assets != null) {
@@ -122,8 +130,19 @@ public final class UpdateRepository {
         }
     }
 
+    public static class DownloadCanceledException extends Exception {
+        public DownloadCanceledException() {
+            super("下载已取消");
+        }
+    }
+
     public static File download(Context context, UpdateInfo info, ProgressListener listener)
             throws Exception {
+        return download(context, info, listener, new AtomicBoolean(false));
+    }
+
+    public static File download(Context context, UpdateInfo info, ProgressListener listener,
+                                AtomicBoolean canceled) throws Exception {
         if (info == null || info.downloadUrl.isEmpty()) {
             throw new IllegalStateException("下载地址为空");
         }
@@ -133,13 +152,16 @@ public final class UpdateRepository {
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
         }
-        File target = new File(dir == null ? context.getCacheDir() : dir, "app-update.apk");
-        if (target.exists()) {
+        File baseDir = dir == null ? context.getCacheDir() : dir;
+        File finalFile = new File(baseDir, "app-update.apk");
+        File tempFile = new File(baseDir, "app-update.apk.part");
+        if (tempFile.exists()) {
             //noinspection ResultOfMethodCallIgnored
-            target.delete();
+            tempFile.delete();
         }
 
         HttpURLConnection conn = null;
+        boolean success = false;
         try {
             conn = (HttpURLConnection) new URL(info.downloadUrl).openConnection();
             conn.setRequestMethod("GET");
@@ -155,11 +177,16 @@ public final class UpdateRepository {
             long downloaded = 0;
             int lastPercent = -1;
             byte[] buffer = new byte[16 * 1024];
-            InputStream input = conn.getInputStream();
-            FileOutputStream output = new FileOutputStream(target);
+            InputStream input = null;
+            FileOutputStream output = null;
             try {
+                input = conn.getInputStream();
+                output = new FileOutputStream(tempFile);
                 int read;
                 while ((read = input.read(buffer)) != -1) {
+                    if (canceled != null && canceled.get()) {
+                        throw new DownloadCanceledException();
+                    }
                     output.write(buffer, 0, read);
                     downloaded += read;
                     int percent = total > 0 ? (int) (downloaded * 100 / total) : 0;
@@ -169,18 +196,33 @@ public final class UpdateRepository {
                     }
                 }
             } finally {
-                output.close();
-                input.close();
+                if (output != null) output.close();
+                if (input != null) input.close();
+            }
+            if (canceled != null && canceled.get()) {
+                throw new DownloadCanceledException();
             }
             if (total > 0 && downloaded < total * 0.95) {
                 throw new IllegalStateException("下载不完整");
             }
-            if (!target.exists() || target.length() < 1000) {
+            if (!tempFile.exists() || tempFile.length() < 1000) {
                 throw new IllegalStateException("安装包异常");
             }
-            return target;
+            if (finalFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                finalFile.delete();
+            }
+            if (!tempFile.renameTo(finalFile)) {
+                throw new IllegalStateException("安装包保存失败");
+            }
+            success = true;
+            return finalFile;
         } finally {
             if (conn != null) conn.disconnect();
+            if (!success && tempFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tempFile.delete();
+            }
         }
     }
 
