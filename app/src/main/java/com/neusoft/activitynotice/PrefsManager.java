@@ -1,0 +1,176 @@
+package com.neusoft.activitynotice;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/**
+ * 应用设置管理器
+ */
+public class PrefsManager {
+    private static final String PREF_NAME = "app_prefs";
+    private static final String KEY_MONITOR_ENABLED = "monitor_enabled";
+    private static final String KEY_SCAN_INTERVAL = "scan_interval";
+    private static final String KEY_START_HOUR = "start_hour";
+    private static final String KEY_END_HOUR = "end_hour";
+    private static final String KEY_NOTIFY_NEW = "notify_new";
+    private static final String KEY_NOTIFY_STATUS = "notify_status";
+    private static final String KEY_NOTIFY_DEADLINE = "notify_deadline";
+    private static final String KEY_NOTIFY_ERROR = "notify_error";
+    private static final String KEY_LAST_SCAN_SUCCESS = "last_scan_success";
+    private static final String KEY_FAIL_COUNT = "fail_count";
+    private static final String KEY_KNOWN_IDS = "known_ids";
+    private static final String KEY_KNOWN_STATUSES = "known_statuses";
+    private static final String KEY_NOTIF_COUNT = "notif_count";
+    private static final String KEY_BATTERY_GUIDED = "battery_guided";
+    private static final String KEY_AUTH_STATE = "auth_state";
+    private static final String KEY_AUTH_EXPIRED_AT = "auth_expired_at";
+    private static final String KEY_KICK_COUNT = "kick_count";
+    private static final String KEY_LAST_KICK_AT = "last_kick_at";
+    private static final String KEY_MONITOR_PAUSED_AUTH = "monitor_paused_auth";
+    private static final String KEY_NEEDS_RESUME_ON_OPEN = "needs_resume_on_open";
+    private static final String KEY_RECOVERY_FAIL_COUNT = "recovery_fail_count";
+    private static final String KEY_LOW_POWER_MODE = "low_power_mode";
+    private static final String KEY_EXACT_ALARM = "exact_alarm";
+    private static final String KEY_SCAN_WAKELOCK = "scan_wakelock";
+    private static final String KEY_IMAGE_AUTO_LOAD = "image_auto_load";
+    private static final String KEY_AUTO_REFRESH = "auto_refresh";
+
+    private final SharedPreferences prefs;
+
+    public PrefsManager(Context context) {
+        prefs = context.getApplicationContext()
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+    }
+
+    public boolean isMonitorEnabled() {
+        return prefs.getBoolean(KEY_MONITOR_ENABLED, true);
+    }
+    public void setMonitorEnabled(boolean v) {
+        prefs.edit().putBoolean(KEY_MONITOR_ENABLED, v).apply();
+    }
+
+    /** 扫描间隔（分钟），默认 30 */
+    public int getScanInterval() {
+        return prefs.getInt(KEY_SCAN_INTERVAL, 30);
+    }
+    public void setScanInterval(int v) {
+        prefs.edit().putInt(KEY_SCAN_INTERVAL, v).apply();
+    }
+
+    public int getStartHour() {
+        return prefs.getInt(KEY_START_HOUR, 8);
+    }
+    public void setStartHour(int v) {
+        prefs.edit().putInt(KEY_START_HOUR, v).apply();
+    }
+
+    public int getEndHour() {
+        return prefs.getInt(KEY_END_HOUR, 21);
+    }
+    public void setEndHour(int v) {
+        prefs.edit().putInt(KEY_END_HOUR, v).apply();
+    }
+
+    public boolean notifyNew() { return prefs.getBoolean(KEY_NOTIFY_NEW, true); }
+    public boolean notifyStatus() { return prefs.getBoolean(KEY_NOTIFY_STATUS, true); }
+    public boolean notifyDeadline() { return prefs.getBoolean(KEY_NOTIFY_DEADLINE, true); }
+    public boolean notifyError() { return prefs.getBoolean(KEY_NOTIFY_ERROR, true); }
+    public void setNotify(String key, boolean v) { prefs.edit().putBoolean(key, v).apply(); }
+    public static String keyNotifyNew() { return KEY_NOTIFY_NEW; }
+    public static String keyNotifyStatus() { return KEY_NOTIFY_STATUS; }
+    public static String keyNotifyDeadline() { return KEY_NOTIFY_DEADLINE; }
+    public static String keyNotifyError() { return KEY_NOTIFY_ERROR; }
+
+    public long getLastScanSuccess() { return prefs.getLong(KEY_LAST_SCAN_SUCCESS, 0); }
+    public void setLastScanSuccess(long t) {
+        prefs.edit().putLong(KEY_LAST_SCAN_SUCCESS, t).putInt(KEY_FAIL_COUNT, 0).apply();
+    }
+
+    public int getFailCount() { return prefs.getInt(KEY_FAIL_COUNT, 0); }
+    public void incrementFailCount() {
+        prefs.edit().putInt(KEY_FAIL_COUNT, getFailCount() + 1).apply();
+    }
+
+    /** 已知活动 ID 集合（逗号分隔） */
+    public String getKnownIds() { return prefs.getString(KEY_KNOWN_IDS, ""); }
+    public void setKnownIds(String ids) { prefs.edit().putString(KEY_KNOWN_IDS, ids).apply(); }
+
+    /** 已知活动状态（JSON：{infoId: status}） */
+    public String getKnownStatuses() { return prefs.getString(KEY_KNOWN_STATUSES, ""); }
+    public void setKnownStatuses(String value) {
+        prefs.edit().putString(KEY_KNOWN_STATUSES, value).apply();
+    }
+
+    /** 离线缓存的活动列表 JSON */
+    private static final String KEY_CACHE_JSON = "cache_activity_json";
+    private static final String KEY_CACHE_TIME = "cache_time";
+    public String getCacheJson() { return prefs.getString(KEY_CACHE_JSON, ""); }
+    public long getCacheTime() { return prefs.getLong(KEY_CACHE_TIME, 0); }
+    public void setCache(String json) {
+        prefs.edit().putString(KEY_CACHE_JSON, json).putLong(KEY_CACHE_TIME, System.currentTimeMillis()).apply();
+    }
+
+    public int getNotifCount() { return prefs.getInt(KEY_NOTIF_COUNT, 0); }
+    public void incrementNotifCount() { prefs.edit().putInt(KEY_NOTIF_COUNT, getNotifCount() + 1).apply(); }
+
+    public boolean isBatteryGuided() { return prefs.getBoolean(KEY_BATTERY_GUIDED, false); }
+    public void setBatteryGuided(boolean v) { prefs.edit().putBoolean(KEY_BATTERY_GUIDED, v).apply(); }
+
+    public boolean isLowPowerMode() { return prefs.getBoolean(KEY_LOW_POWER_MODE, false); }
+    public void setLowPowerMode(boolean v) { prefs.edit().putBoolean(KEY_LOW_POWER_MODE, v).apply(); }
+
+    public boolean isExactAlarmEnabled() { return prefs.getBoolean(KEY_EXACT_ALARM, true); }
+    public void setExactAlarmEnabled(boolean v) { prefs.edit().putBoolean(KEY_EXACT_ALARM, v).apply(); }
+
+    public boolean isScanWakeLock() { return prefs.getBoolean(KEY_SCAN_WAKELOCK, true); }
+    public void setScanWakeLock(boolean v) { prefs.edit().putBoolean(KEY_SCAN_WAKELOCK, v).apply(); }
+
+    public boolean isImageAutoLoad() { return prefs.getBoolean(KEY_IMAGE_AUTO_LOAD, true); }
+    public void setImageAutoLoad(boolean v) { prefs.edit().putBoolean(KEY_IMAGE_AUTO_LOAD, v).apply(); }
+
+    public boolean isAutoRefreshOnOpen() { return prefs.getBoolean(KEY_AUTO_REFRESH, true); }
+    public void setAutoRefreshOnOpen(boolean v) { prefs.edit().putBoolean(KEY_AUTO_REFRESH, v).apply(); }
+
+    public String getAuthState() { return prefs.getString(KEY_AUTH_STATE, "valid"); }
+    public void setAuthState(String state) { prefs.edit().putString(KEY_AUTH_STATE, state).apply(); }
+
+    public long getAuthExpiredAt() { return prefs.getLong(KEY_AUTH_EXPIRED_AT, 0); }
+    public void setAuthExpiredAt(long t) { prefs.edit().putLong(KEY_AUTH_EXPIRED_AT, t).apply(); }
+
+    public int getKickCount() { return prefs.getInt(KEY_KICK_COUNT, 0); }
+    public void setKickCount(int count) { prefs.edit().putInt(KEY_KICK_COUNT, count).apply(); }
+
+    public long getLastKickAt() { return prefs.getLong(KEY_LAST_KICK_AT, 0); }
+    public void setLastKickAt(long t) { prefs.edit().putLong(KEY_LAST_KICK_AT, t).apply(); }
+
+    public boolean isMonitorPausedByAuth() {
+        return prefs.getBoolean(KEY_MONITOR_PAUSED_AUTH, false);
+    }
+    public void setMonitorPausedByAuth(boolean paused) {
+        prefs.edit().putBoolean(KEY_MONITOR_PAUSED_AUTH, paused).apply();
+    }
+
+    public boolean isNeedsResumeOnOpen() {
+        return prefs.getBoolean(KEY_NEEDS_RESUME_ON_OPEN, false);
+    }
+    public void setNeedsResumeOnOpen(boolean value) {
+        prefs.edit().putBoolean(KEY_NEEDS_RESUME_ON_OPEN, value).apply();
+    }
+
+    public int getRecoveryFailCount() { return prefs.getInt(KEY_RECOVERY_FAIL_COUNT, 0); }
+    public void setRecoveryFailCount(int count) {
+        prefs.edit().putInt(KEY_RECOVERY_FAIL_COUNT, count).apply();
+    }
+
+    public void resetRecoveryState() {
+        prefs.edit()
+                .putString(KEY_AUTH_STATE, "valid")
+                .putLong(KEY_AUTH_EXPIRED_AT, 0)
+                .putInt(KEY_KICK_COUNT, 0)
+                .putLong(KEY_LAST_KICK_AT, 0)
+                .putBoolean(KEY_MONITOR_PAUSED_AUTH, false)
+                .putBoolean(KEY_NEEDS_RESUME_ON_OPEN, false)
+                .putInt(KEY_RECOVERY_FAIL_COUNT, 0)
+                .apply();
+    }
+}

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">#245FE6</item>
+        <item name="colorPrimaryDark">#1A4FC7</item>
+        <item name="colorAccent">#245FE6</item>
+        <item name="android:statusBarColor">#245FE6</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+    </style>
+
+    <!-- API 27+ 才支持 windowLightNavigationBar，单独放置避免低版本报错 -->
+
+    <style name="CaptchaBottomSheetTheme" parent="Theme.MaterialComponents.Light.BottomSheetDialog">
+        <item name="colorPrimary">#245FE6</item>
+        <item name="colorAccent">#245FE6</item>
+        <item name="bottomSheetStyle">@style/CaptchaBottomSheetStyle</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:backgroundDimEnabled">true</item>
+    </style>
+
+    <style name="CaptchaBottomSheetStyle" parent="Widget.MaterialComponents.BottomSheet.Modal">
+        <item name="android:background">@drawable/bg_bottom_sheet</item>
+    </style>
+</resources>

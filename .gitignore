@@ -1,0 +1,36 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+*/build/
+.externalNativeBuild/
+.cxx/
+captures/
+
+# Local SDK / IDE configuration
+local.properties
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+
+# Signing keys and local secrets
+*.jks
+*.keystore
+keystore.properties
+
+# Built app packages
+*.apk
+*.aab
+/release/
+app/release/
+
+# Logs and crash dumps
+*.log
+*.hprof
+crash/
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini

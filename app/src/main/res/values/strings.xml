@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">4s活动服务</string>
+    <string name="monitor_channel_name">监控状态</string>
+    <string name="new_activity_channel_name">新活动提醒</string>
+    <string name="alert_channel_name">重要提醒</string>
+</resources>
