@@ -16,6 +16,8 @@ import androidx.appcompat.app.AppCompatActivity;
  */
 public class LoginActivity extends AppCompatActivity {
     private static final String DEFAULT_SCHOOL = "成都东软学院";
+    /** 强制显示登录表单：即使本地还有 token，也允许用户手动重新登录 */
+    public static final String EXTRA_FORCE_LOGIN = "force_login";
 
     private EditText etSchool;
     private EditText etUsername;
@@ -35,7 +37,9 @@ public class LoginActivity extends AppCompatActivity {
         auth = new AuthRepository(this);
         credentials = new CredentialStore(this);
         session = new SessionManager(this);
-        if (session.isLoggedIn() && !SessionRecoveryManager.get(this).isManualRequired()) {
+        boolean forceLogin = getIntent().getBooleanExtra(EXTRA_FORCE_LOGIN, false);
+        if (!forceLogin && session.isLoggedIn()
+                && !SessionRecoveryManager.get(this).isManualRequired()) {
             openMain();
             return;
         }

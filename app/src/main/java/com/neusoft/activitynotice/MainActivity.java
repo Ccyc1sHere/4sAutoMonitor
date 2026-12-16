@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
@@ -18,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -34,6 +36,13 @@ import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONObject;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
@@ -66,8 +75,19 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_INSTALL_UNKNOWN = 101;
 
     private FrameLayout contentHost;
+    private FrameLayout webHost;
     private TextView tvTitle;
+    private TextView tvRelogin;
     private TextView tabHome, tabNotif, tabSettings;
+    private LinearLayout topTabsLayout;
+    private TextView tabMonitor, tabAchievement, tabPortal;
+    private WebView webView;
+    private String currentTopTab = "monitor";
+    private String webTargetUrl = "";
+    private boolean webTokensInjected = false;
+    private static final String URL_ACHIEVEMENT = "https://study.nsu.edu.cn/qualityActive/myAchievement";
+    private static final String URL_PORTAL = "https://study.nsu.edu.cn/index";
+    private static final String WEB_ORIGIN = "https://study.nsu.edu.cn";
 
     private SessionManager session;
     private PrefsManager prefs;
@@ -93,6 +113,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean enrichRunning = false;
     private boolean enrichPending = false;
     private int enrichRetry = 0;
+    /** 抑制刷新间隔下拉框的回调，避免恢复选择时重复弹窗 */
+    private boolean suppressIntervalSelection = false;
     private File pendingUpdateApk;
     private ProgressDialog updateDialog;
     private final AtomicBoolean updateCanceled = new AtomicBoolean(false);
@@ -102,6 +124,17 @@ public class MainActivity extends AppCompatActivity {
         @Override
         public void run() {
             if (!destroyed) renderActivities();
+        }
+    };
+
+    /** 前台每 10 秒检查一次登录状态，及时显示/隐藏顶部重新登录入口 */
+    private final Runnable sessionCheckTask = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed) return;
+            updateReloginEntry();
+            updateSquareMonitorText();
+            mainHandler.postDelayed(this, 10000);
         }
     };
 
@@ -131,10 +164,24 @@ public class MainActivity extends AppCompatActivity {
 
             contentHost = findViewById(R.id.contentHost);
             tvTitle = findViewById(R.id.tvTitle);
+            tvRelogin = findViewById(R.id.tvRelogin);
+            if (tvRelogin != null) {
+                tvRelogin.setOnClickListener(v -> openLogin());
+            }
+            updateReloginEntry();
             tabHome = findViewById(R.id.tabHome);
             tabNotif = findViewById(R.id.tabNotif);
             tabSettings = findViewById(R.id.tabSettings);
+            topTabsLayout = findViewById(R.id.topTabsLayout);
+            tabMonitor = findViewById(R.id.tabMonitor);
+            tabAchievement = findViewById(R.id.tabAchievement);
+            tabPortal = findViewById(R.id.tabPortal);
+            webHost = findViewById(R.id.webHost);
             findViewById(R.id.tvRefresh).setOnClickListener(v -> {
+                if (webHost != null && webHost.getVisibility() == View.VISIBLE) {
+                    if (webView != null) webView.reload();
+                    return;
+                }
                 if (session.isLoggedIn()) loadActivities(true);
                 else Toast.makeText(this, "请先登录", Toast.LENGTH_SHORT).show();
             });
@@ -142,6 +189,9 @@ public class MainActivity extends AppCompatActivity {
             tabHome.setOnClickListener(v -> switchToHome());
             tabNotif.setOnClickListener(v -> switchToNotifications());
             tabSettings.setOnClickListener(v -> switchToSettings());
+            if (tabMonitor != null) tabMonitor.setOnClickListener(v -> switchToHome());
+            if (tabAchievement != null) tabAchievement.setOnClickListener(v -> switchToWebPage("achievement"));
+            if (tabPortal != null) tabPortal.setOnClickListener(v -> switchToWebPage("portal"));
 
             requestNotificationPermission();
 
@@ -204,13 +254,176 @@ public class MainActivity extends AppCompatActivity {
             openLogin();
             return;
         }
-        tvTitle.setText("活动广场");
+        currentTopTab = "monitor";
+        if (topTabsLayout != null) topTabsLayout.setVisibility(View.VISIBLE);
+        if (webHost != null) webHost.setVisibility(View.GONE);
+        if (contentHost != null) contentHost.setVisibility(View.VISIBLE);
+        updateTopTabColors("monitor");
+        tvTitle.setText("活动监控");
         showActivitySquare();
+    }
+
+    /** 顶部切换：我的成就 / 平台首页（WebView 内嵌，注入当前账号令牌） */
+    private void switchToWebPage(String page) {
+        if (SessionRecoveryManager.get(this).isManualRequired() || !session.isLoggedIn()) {
+            openLogin();
+            return;
+        }
+        if (webHost == null) return;
+        updateTabColors(0);
+        currentTopTab = page;
+        if (topTabsLayout != null) topTabsLayout.setVisibility(View.VISIBLE);
+        if (contentHost != null) contentHost.setVisibility(View.GONE);
+        webHost.setVisibility(View.VISIBLE);
+        updateTopTabColors(page);
+        String title;
+        String url;
+        if ("achievement".equals(page)) {
+            title = "我的成就";
+            url = URL_ACHIEVEMENT;
+        } else {
+            title = "平台首页";
+            url = URL_PORTAL;
+        }
+        tvTitle.setText(title);
+        ensureWebView();
+        if (webView == null) {
+            Toast.makeText(this, "无法初始化网页组件，请稍后重试", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        webTargetUrl = url;
+        webTokensInjected = false;
+        webView.loadUrl(url);
+    }
+
+    private void updateTopTabColors(String active) {
+        if (tabMonitor == null) return;
+        int primary = ContextCompat.getColor(this, R.color.primary);
+        int secondary = ContextCompat.getColor(this, R.color.text_secondary);
+        int selBg = Color.parseColor("#EEF4FF");
+        int white = ContextCompat.getColor(this, R.color.white);
+        boolean m = "monitor".equals(active);
+        boolean a = "achievement".equals(active);
+        boolean p = "portal".equals(active);
+        tabMonitor.setTextColor(m ? primary : secondary);
+        tabAchievement.setTextColor(a ? primary : secondary);
+        tabPortal.setTextColor(p ? primary : secondary);
+        tabMonitor.setTypeface(null, m ? Typeface.BOLD : Typeface.NORMAL);
+        tabAchievement.setTypeface(null, a ? Typeface.BOLD : Typeface.NORMAL);
+        tabPortal.setTypeface(null, p ? Typeface.BOLD : Typeface.NORMAL);
+        tabMonitor.setBackgroundColor(m ? selBg : white);
+        tabAchievement.setBackgroundColor(a ? selBg : white);
+        tabPortal.setBackgroundColor(p ? selBg : white);
+    }
+
+    private void ensureWebView() {
+        if (webView != null) return;
+        try {
+            WebView wv = new WebView(this);
+            WebSettings st = wv.getSettings();
+            st.setJavaScriptEnabled(true);
+            st.setDomStorageEnabled(true);
+            st.setDatabaseEnabled(true);
+            st.setMediaPlaybackRequiresUserGesture(false);
+            st.setLoadWithOverviewMode(true);
+            st.setUseWideViewPort(true);
+            st.setAllowContentAccess(true);
+            st.setAllowFileAccess(false);
+            st.setJavaScriptCanOpenWindowsAutomatically(true);
+            wv.setBackgroundColor(Color.WHITE);
+            wv.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    Uri uri = request.getUrl();
+                    String scheme = uri.getScheme() == null ? "" : uri.getScheme();
+                    if ("http".equals(scheme) || "https".equals(scheme)) return false;
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                    } catch (Throwable ignored) { }
+                    return true;
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    if (webHost == null || webHost.getVisibility() != View.VISIBLE) return;
+                    if (!webTokensInjected && url != null && url.startsWith(WEB_ORIGIN)) {
+                        webTokensInjected = true;
+                        injectWebTokensAndReload();
+                    }
+                }
+            });
+            wv.setWebChromeClient(new WebChromeClient());
+            wv.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                } catch (Throwable t) {
+                    Toast.makeText(this, "无法打开下载链接", Toast.LENGTH_SHORT).show();
+                }
+            });
+            webView = wv;
+            webHost.addView(wv, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        } catch (Throwable t) {
+            Log.e(TAG, "WebView 初始化失败", t);
+            webView = null;
+        }
+    }
+
+    private void injectWebTokensAndReload() {
+        if (webView == null) return;
+        final String target = webTargetUrl;
+        String js = buildWebTokenJs();
+        try {
+            webView.evaluateJavascript(js, value -> {
+                try {
+                    if (webView != null && webHost != null
+                            && webHost.getVisibility() == View.VISIBLE
+                            && target.equals(webTargetUrl)) {
+                        webView.loadUrl(target);
+                    }
+                } catch (Throwable ignored) { }
+            });
+        } catch (Throwable t) {
+            try { webView.loadUrl(target); } catch (Throwable ignored) { }
+        }
+    }
+
+    private String buildWebTokenJs() {
+        try {
+            JSONObject d = new JSONObject();
+            d.put("access", session.getAccessToken());
+            d.put("refresh", session.getRefreshToken());
+            d.put("tenant", session.getTenantId());
+            d.put("tenantName", session.getTenantName());
+            d.put("username", session.getUsername());
+            return "(function(){var d=" + d + ";"
+                    + "function put(k,v){if(v===undefined||v===null||v==='')return;"
+                    + "try{localStorage.setItem(k,JSON.stringify({c:Date.now(),e:4102444800000,v:JSON.stringify(String(v))}));}catch(e){}}"
+                    + "put('ACCESS_TOKEN',d.access);put('REFRESH_TOKEN',d.refresh);"
+                    + "put('TENANT_ID',d.tenant);put('TENANT_NAME',d.tenantName);put('userName',d.username);"
+                    + "return 'ok';})()";
+        } catch (Throwable t) {
+            return "''";
+        }
+    }
+
+    /** 顶部栏“重新登录”入口：无有效登录或会话已失效时显示 */
+    private void updateReloginEntry() {
+        if (tvRelogin == null || session == null) return;
+        try {
+            SessionRecoveryManager recovery = SessionRecoveryManager.get(this);
+            boolean need = !session.isLoggedIn() || recovery.isPaused()
+                    || recovery.isManualRequired();
+            tvRelogin.setVisibility(need ? View.VISIBLE : View.GONE);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void openLogin() {
         try {
-            startActivity(new Intent(this, LoginActivity.class));
+            Intent intent = new Intent(this, LoginActivity.class);
+            intent.putExtra(LoginActivity.EXTRA_FORCE_LOGIN, true);
+            startActivity(intent);
         } catch (Throwable ignored) {
         }
         finish();
@@ -666,6 +879,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void switchToNotifications() {
         updateTabColors(1);
+        if (topTabsLayout != null) topTabsLayout.setVisibility(View.GONE);
+        if (webHost != null) webHost.setVisibility(View.GONE);
+        if (contentHost != null) contentHost.setVisibility(View.VISIBLE);
         tvTitle.setText("通知中心");
         try {
             contentHost.removeAllViews();
@@ -701,6 +917,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void switchToSettings() {
         updateTabColors(2);
+        if (topTabsLayout != null) topTabsLayout.setVisibility(View.GONE);
+        if (webHost != null) webHost.setVisibility(View.GONE);
+        if (contentHost != null) contentHost.setVisibility(View.VISIBLE);
         tvTitle.setText("设置");
         try {
             contentHost.removeAllViews();
@@ -725,6 +944,7 @@ public class MainActivity extends AppCompatActivity {
         Switch swAutoRefresh = view.findViewById(R.id.switchAutoRefresh);
         Switch swEnrichDetail = view.findViewById(R.id.switchEnrichDetail);
         Spinner spinner = view.findViewById(R.id.spinnerInterval);
+        Button btnCustomInterval = view.findViewById(R.id.btnCustomInterval);
         Spinner spinnerStart = view.findViewById(R.id.spinnerStartHour);
         Spinner spinnerEnd = view.findViewById(R.id.spinnerEndHour);
         Spinner spinnerSortPrimary = view.findViewById(R.id.spinnerSortPrimary);
@@ -750,15 +970,20 @@ public class MainActivity extends AppCompatActivity {
         tvCurrentVersion.setText(localVersionText());
         btnCheckUpdate.setOnClickListener(v -> checkForUpdate(btnCheckUpdate));
 
-        String[] intervals = {"15 分钟", "30 分钟", "45 分钟", "60 分钟"};
+        String[] intervals = {"15 分钟", "30 分钟", "45 分钟", "60 分钟", "自定义"};
         int[] values = {15, 30, 45, 60};
         ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_item, intervals);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spinner.setAdapter(adapter);
         int cur = prefs.getScanInterval();
-        for (int i = 0; i < values.length; i++) {
-            if (values[i] == cur) { spinner.setSelection(i); break; }
+        int preset = presetIndex(cur);
+        if (preset >= 0) {
+            spinner.setSelection(preset);
+        } else {
+            intervals[4] = "自定义（" + cur + " 分钟）";
+            adapter.notifyDataSetChanged();
+            spinner.setSelection(4);
         }
 
         String[] startHours = new String[24];
@@ -835,13 +1060,33 @@ public class MainActivity extends AppCompatActivity {
         });
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
-                if (binding[0] || values[pos] == prefs.getScanInterval()) return;
+                if (binding[0]) return;
+                if (suppressIntervalSelection) {
+                    suppressIntervalSelection = false;
+                    return;
+                }
+                if (pos == 4) {
+                    // 已经是自定义值时不再重复弹窗，改用右侧“自定义”按钮修改
+                    if (presetIndex(prefs.getScanInterval()) < 0) return;
+                    promptCustomInterval(spinner, adapter, intervals, () -> {
+                        tvStatus.setText(settingsStatusText());
+                        rescheduleMonitorIfNeeded();
+                    });
+                    return;
+                }
+                if (values[pos] == prefs.getScanInterval()) return;
                 prefs.setScanInterval(values[pos]);
+                intervals[4] = "自定义";
+                adapter.notifyDataSetChanged();
                 tvStatus.setText(settingsStatusText());
                 rescheduleMonitorIfNeeded();
             }
             @Override public void onNothingSelected(AdapterView<?> p) { }
         });
+        btnCustomInterval.setOnClickListener(v -> promptCustomInterval(spinner, adapter, intervals, () -> {
+            tvStatus.setText(settingsStatusText());
+            rescheduleMonitorIfNeeded();
+        }));
         spinnerStart.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
                 if (binding[0] || pos == prefs.getStartHour()) return;
@@ -899,6 +1144,65 @@ public class MainActivity extends AppCompatActivity {
                 })
                 .setNegativeButton("取消", null)
                 .show());
+    }
+
+    private static int presetIndex(int minutes) {
+        if (minutes == 15) return 0;
+        if (minutes == 30) return 1;
+        if (minutes == 45) return 2;
+        if (minutes == 60) return 3;
+        return -1;
+    }
+
+    /** 自定义刷新间隔：5 - 1440 分钟 */
+    private void promptCustomInterval(Spinner spinner, ArrayAdapter<String> adapter,
+                                      String[] labels, Runnable afterChange) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setHint("5 - 1440");
+        int current = prefs.getScanInterval();
+        input.setText(String.valueOf(current));
+        input.setSelection(input.getText().length());
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("自定义刷新间隔")
+                .setMessage("单位：分钟，范围 5 - 1440\n数值越小越耗电")
+                .setView(input)
+                .setPositiveButton("确定", null)
+                .setNegativeButton("取消", (d, w) -> revertIntervalSelection(spinner))
+                .create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    int minutes;
+                    try {
+                        minutes = Integer.parseInt(input.getText().toString().trim());
+                    } catch (Exception e) {
+                        Toast.makeText(this, "请输入数字", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (minutes < 5 || minutes > 1440) {
+                        Toast.makeText(this, "范围 5 - 1440 分钟", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    prefs.setScanInterval(minutes);
+                    labels[4] = "自定义（" + minutes + " 分钟）";
+                    adapter.notifyDataSetChanged();
+                    if (spinner.getSelectedItemPosition() != 4) {
+                        suppressIntervalSelection = true;
+                        spinner.setSelection(4);
+                    }
+                    dialog.dismiss();
+                    if (afterChange != null) afterChange.run();
+                }));
+        dialog.show();
+    }
+
+    private void revertIntervalSelection(Spinner spinner) {
+        int index = presetIndex(prefs.getScanInterval());
+        if (index >= 0 && spinner.getSelectedItemPosition() == 4) {
+            suppressIntervalSelection = true;
+            spinner.setSelection(index);
+        }
     }
 
     private String windowText() {
@@ -1239,6 +1543,9 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         destroyed = false;
+        updateReloginEntry();
+        mainHandler.removeCallbacks(sessionCheckTask);
+        mainHandler.postDelayed(sessionCheckTask, 1000);
         SessionRecoveryManager recovery = SessionRecoveryManager.get(this);
         if (recovery.isManualRequired()) {
             openLogin();
@@ -1253,16 +1560,47 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         if (session.isLoggedIn() && !recovery.isPaused()
-                && tvTitle != null && "活动广场".contentEquals(tvTitle.getText())) {
+                && tvTitle != null && "活动监控".contentEquals(tvTitle.getText())
+                && (webHost == null || webHost.getVisibility() != View.VISIBLE)) {
             loadActivities(false);
         }
     }
 
     @Override
+    protected void onPause() {
+        mainHandler.removeCallbacks(sessionCheckTask);
+        super.onPause();
+    }
+
+    @Override
+    public void onBackPressed() {
+        try {
+            if (webHost != null && webHost.getVisibility() == View.VISIBLE) {
+                if (webView != null && webView.canGoBack()) {
+                    webView.goBack();
+                } else {
+                    switchToHome();
+                }
+                return;
+            }
+        } catch (Throwable ignored) { }
+        super.onBackPressed();
+    }
+
+    @Override
     protected void onDestroy() {
         destroyed = true;
+        mainHandler.removeCallbacks(sessionCheckTask);
+        mainHandler.removeCallbacks(searchRenderTask);
         updateCanceled.set(true);
         dismissUpdateDialog();
+        try {
+            if (webView != null) {
+                webView.loadUrl("about:blank");
+                webView.destroy();
+                webView = null;
+            }
+        } catch (Throwable ignored) { }
         super.onDestroy();
     }
 }

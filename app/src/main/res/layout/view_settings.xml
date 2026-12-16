@@ -89,6 +89,14 @@
                     android:id="@+id/spinnerInterval"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content" />
+
+                <Button
+                    android:id="@+id/btnCustomInterval"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="自定义"
+                    android:textSize="11sp" />
             </LinearLayout>
 
             <LinearLayout

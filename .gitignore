@@ -34,3 +34,15 @@ crash/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Python / Windows PC client
+__pycache__/
+*.pyc
+pc/build/
+pc/dist/
+pc/*.spec
+pc/smoke*.png
+release_pc/
+
+# PC 端为独立仓库
+/pc/

@@ -13,7 +13,7 @@ import android.widget.Toast;
 /**
  * 登录失效恢复：
  * - 第一次被踢：等待 10 分钟，再尝试刷新；失败则通知/前台弹验证码。
- * - 累计第二次被踢：停止自动恢复，要求手动登录。
+ * - 连续被踢 3 次：停止自动恢复，要求手动登录。
  * - 验证码通过后自动使用保存的账号密码登录。
  */
 public class SessionRecoveryManager {
@@ -24,8 +24,8 @@ public class SessionRecoveryManager {
     public static final String STATE_MANUAL = "manual";
 
     private static final long RECOVERY_DELAY_MS = 10 * 60 * 1000L;
-    private static final long STABLE_RESET_MS = 30 * 60 * 1000L;
-    private static final int MAX_KICKS = 2;
+    private static final long STABLE_RESET_MS = 15 * 60 * 1000L;
+    private static final int MAX_KICKS = 3;
     private static final int RECOVERY_REQUEST_CODE = 30021;
 
     private static SessionRecoveryManager instance;
@@ -299,6 +299,7 @@ public class SessionRecoveryManager {
     public void startLoginActivity() {
         try {
             Intent intent = new Intent(context, LoginActivity.class);
+            intent.putExtra(LoginActivity.EXTRA_FORCE_LOGIN, true);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             context.startActivity(intent);
         } catch (Throwable ignored) {
