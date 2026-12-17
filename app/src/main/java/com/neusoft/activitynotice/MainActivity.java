@@ -10,6 +10,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
 import android.net.NetworkInfo;
 import android.net.Uri;
@@ -19,9 +20,16 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.Editable;
+import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -32,6 +40,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -85,7 +94,9 @@ public class MainActivity extends AppCompatActivity {
     private String currentTopTab = "monitor";
     private String webTargetUrl = "";
     private boolean webTokensInjected = false;
-    private static final String URL_ACHIEVEMENT = "https://study.nsu.edu.cn/qualityActive/myAchievement";
+    private AchievementRepository achievementRepo;
+    private View achievementView;
+    private int achievementRequestSeq = 0;
     private static final String URL_PORTAL = "https://study.nsu.edu.cn/index";
     private static final String WEB_ORIGIN = "https://study.nsu.edu.cn";
 
@@ -146,6 +157,7 @@ public class MainActivity extends AppCompatActivity {
             session = new SessionManager(this);
             prefs = new PrefsManager(this);
             repo = new ActivityRepository(this);
+            achievementRepo = new AchievementRepository(this);
             notif = new NotificationHelper(this);
             notifStore = new NotifStore(this);
 
@@ -182,6 +194,10 @@ public class MainActivity extends AppCompatActivity {
                     if (webView != null) webView.reload();
                     return;
                 }
+                if ("achievement".equals(currentTopTab)) {
+                    loadAchievement();
+                    return;
+                }
                 if (session.isLoggedIn()) loadActivities(true);
                 else Toast.makeText(this, "请先登录", Toast.LENGTH_SHORT).show();
             });
@@ -190,7 +206,7 @@ public class MainActivity extends AppCompatActivity {
             tabNotif.setOnClickListener(v -> switchToNotifications());
             tabSettings.setOnClickListener(v -> switchToSettings());
             if (tabMonitor != null) tabMonitor.setOnClickListener(v -> switchToHome());
-            if (tabAchievement != null) tabAchievement.setOnClickListener(v -> switchToWebPage("achievement"));
+            if (tabAchievement != null) tabAchievement.setOnClickListener(v -> switchToAchievement());
             if (tabPortal != null) tabPortal.setOnClickListener(v -> switchToWebPage("portal"));
 
             requestNotificationPermission();
@@ -255,6 +271,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         currentTopTab = "monitor";
+        achievementRequestSeq++;
         if (topTabsLayout != null) topTabsLayout.setVisibility(View.VISIBLE);
         if (webHost != null) webHost.setVisibility(View.GONE);
         if (contentHost != null) contentHost.setVisibility(View.VISIBLE);
@@ -263,7 +280,7 @@ public class MainActivity extends AppCompatActivity {
         showActivitySquare();
     }
 
-    /** 顶部切换：我的成就 / 平台首页（WebView 内嵌，注入当前账号令牌） */
+    /** 顶部切换：平台首页（WebView 内嵌，注入当前账号令牌） */
     private void switchToWebPage(String page) {
         if (SessionRecoveryManager.get(this).isManualRequired() || !session.isLoggedIn()) {
             openLogin();
@@ -271,29 +288,245 @@ public class MainActivity extends AppCompatActivity {
         }
         if (webHost == null) return;
         updateTabColors(0);
-        currentTopTab = page;
+        currentTopTab = "portal";
+        achievementRequestSeq++;
         if (topTabsLayout != null) topTabsLayout.setVisibility(View.VISIBLE);
         if (contentHost != null) contentHost.setVisibility(View.GONE);
         webHost.setVisibility(View.VISIBLE);
-        updateTopTabColors(page);
-        String title;
-        String url;
-        if ("achievement".equals(page)) {
-            title = "我的成就";
-            url = URL_ACHIEVEMENT;
-        } else {
-            title = "平台首页";
-            url = URL_PORTAL;
-        }
-        tvTitle.setText(title);
+        updateTopTabColors("portal");
+        tvTitle.setText("平台首页");
         ensureWebView();
         if (webView == null) {
             Toast.makeText(this, "无法初始化网页组件，请稍后重试", Toast.LENGTH_SHORT).show();
             return;
         }
-        webTargetUrl = url;
+        webTargetUrl = URL_PORTAL;
         webTokensInjected = false;
-        webView.loadUrl(url);
+        webView.loadUrl(URL_PORTAL);
+    }
+
+    /** 顶部切换：我的成就（原生界面，不走 WebView） */
+    private void switchToAchievement() {
+        if (SessionRecoveryManager.get(this).isManualRequired() || !session.isLoggedIn()) {
+            openLogin();
+            return;
+        }
+        updateTabColors(0);
+        currentTopTab = "achievement";
+        if (topTabsLayout != null) topTabsLayout.setVisibility(View.VISIBLE);
+        if (webHost != null) webHost.setVisibility(View.GONE);
+        if (contentHost != null) contentHost.setVisibility(View.VISIBLE);
+        updateTopTabColors("achievement");
+        tvTitle.setText("我的成就");
+        try {
+            contentHost.removeAllViews();
+            View view = LayoutInflater.from(this).inflate(R.layout.view_achievement, null);
+            achievementView = view;
+            View retry = view.findViewById(R.id.btnAchRetry);
+            if (retry != null) retry.setOnClickListener(v -> loadAchievement());
+            contentHost.addView(view, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            contentHost.setVisibility(View.VISIBLE);
+            currentView = view;
+            loadAchievement();
+        } catch (Throwable t) {
+            Log.e(TAG, "switchToAchievement 异常", t);
+        }
+    }
+
+    private void loadAchievement() {
+        if (achievementView == null || achievementRepo == null) return;
+        final int seq = ++achievementRequestSeq;
+        ProgressBar progress = achievementView.findViewById(R.id.achProgress);
+        View error = achievementView.findViewById(R.id.achError);
+        View scroll = achievementView.findViewById(R.id.achScroll);
+        if (progress != null) progress.setVisibility(View.VISIBLE);
+        if (error != null) error.setVisibility(View.GONE);
+        if (scroll != null) scroll.setVisibility(View.INVISIBLE);
+        new Thread(() -> {
+            AchievementRepository.Result res;
+            try {
+                res = achievementRepo.loadAll();
+            } catch (Throwable t) {
+                res = new AchievementRepository.Result();
+                res.error = "成就数据加载异常";
+            }
+            final AchievementRepository.Result result = res;
+            mainHandler.post(() -> {
+                if (destroyed || seq != achievementRequestSeq || !"achievement".equals(currentTopTab)) return;
+                renderAchievement(result);
+            });
+        }, "AchievementLoad").start();
+    }
+
+    private void renderAchievement(AchievementRepository.Result res) {
+        if (achievementView == null) return;
+        ProgressBar progress = achievementView.findViewById(R.id.achProgress);
+        View error = achievementView.findViewById(R.id.achError);
+        View scroll = achievementView.findViewById(R.id.achScroll);
+        TextView tvError = achievementView.findViewById(R.id.tvAchError);
+        if (progress != null) progress.setVisibility(View.GONE);
+        if (res.summary == null) {
+            if (error != null) error.setVisibility(View.VISIBLE);
+            if (scroll != null) scroll.setVisibility(View.GONE);
+            if (tvError != null) tvError.setText(res.error == null || res.error.isEmpty() ? "成就数据加载失败" : res.error);
+            updateReloginEntry();
+            return;
+        }
+        if (error != null) error.setVisibility(View.GONE);
+        if (scroll != null) scroll.setVisibility(View.VISIBLE);
+        AchievementRepository.Summary s = res.summary;
+
+        TextView headline = achievementView.findViewById(R.id.tvAchHeadline);
+        if (headline != null) {
+            SpannableStringBuilder sb = new SpannableStringBuilder();
+            sb.append("我参加了 ");
+            SpannableString num = new SpannableString(String.valueOf(s.total));
+            num.setSpan(new ForegroundColorSpan(ContextCompat.getColor(this, R.color.primary)), 0, num.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            num.setSpan(new RelativeSizeSpan(1.25f), 0, num.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            num.setSpan(new StyleSpan(Typeface.BOLD), 0, num.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.append(num).append(" 项活动");
+            headline.setText(sb);
+        }
+        DonutChartView donut = achievementView.findViewById(R.id.donutChart);
+        if (donut != null) donut.setData(s.signUp, s.toBeStarted, s.onGoing, s.toBeCompleted, s.completed);
+        TextView tvCredit = achievementView.findViewById(R.id.tvAchCredit);
+        if (tvCredit != null) tvCredit.setText(String.format(Locale.CHINA, "%.1f分", s.credit));
+        TextView tvAward = achievementView.findViewById(R.id.tvAchAward);
+        if (tvAward != null) tvAward.setText(s.award + "个");
+
+        LinearLayout legend = achievementView.findViewById(R.id.achLegend);
+        if (legend != null) {
+            legend.removeAllViews();
+            String[] labels = {"报名中的活动", "待开始的活动", "进行中的活动", "待完结的活动", "已完结的活动"};
+            int[] colors = {0xFF354EF5, 0xFFF6C131, 0xFF1AD3AB, 0xFFF79A41, 0xFFFA6D51};
+            int[] counts = {s.signUp, s.toBeStarted, s.onGoing, s.toBeCompleted, s.completed};
+            for (int i = 0; i < labels.length; i++) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                rp.bottomMargin = dp(8);
+                row.setLayoutParams(rp);
+                View dot = new View(this);
+                GradientDrawable dg = new GradientDrawable();
+                dg.setColor(colors[i]);
+                dg.setCornerRadius(dp(3));
+                dot.setBackground(dg);
+                row.addView(dot, new LinearLayout.LayoutParams(dp(14), dp(6)));
+                TextView tv = new TextView(this);
+                tv.setText(labels[i]);
+                tv.setTextColor(Color.parseColor("#666666"));
+                tv.setTextSize(12);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                lp.leftMargin = dp(8);
+                row.addView(tv, lp);
+                TextView cnt = new TextView(this);
+                cnt.setText(String.valueOf(counts[i]));
+                cnt.setTextColor(Color.parseColor("#1A1A1A"));
+                cnt.setTextSize(12);
+                cnt.setTypeface(null, Typeface.BOLD);
+                row.addView(cnt);
+                legend.addView(row);
+            }
+        }
+
+        LinearLayout list = achievementView.findViewById(R.id.achDetailList);
+        TextView empty = achievementView.findViewById(R.id.tvAchEmpty);
+        if (list != null) {
+            list.removeAllViews();
+            if (res.details == null || res.details.isEmpty()) {
+                if (empty != null) empty.setVisibility(View.VISIBLE);
+            } else {
+                if (empty != null) empty.setVisibility(View.GONE);
+                for (AchievementRepository.Detail d : res.details) {
+                    list.addView(buildAchievementRow(d));
+                }
+            }
+        }
+    }
+
+    private View buildAchievementRow(AchievementRepository.Detail d) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackgroundColor(Color.WHITE);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cp.bottomMargin = dp(8);
+        card.setLayoutParams(cp);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView name = new TextView(this);
+        name.setText(d.activityName == null || d.activityName.isEmpty() ? "—" : d.activityName);
+        name.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+        name.setTextSize(14);
+        name.setTypeface(null, Typeface.BOLD);
+        left.addView(name);
+
+        LinearLayout sub = new LinearLayout(this);
+        sub.setOrientation(LinearLayout.HORIZONTAL);
+        sub.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sp.topMargin = dp(6);
+        sub.setLayoutParams(sp);
+
+        TextView chip = new TextView(this);
+        String label = d.statusLabel == null || d.statusLabel.isEmpty() ? "--" : d.statusLabel;
+        chip.setText(label);
+        chip.setTextSize(11);
+        chip.setPadding(dp(8), dp(2), dp(8), dp(2));
+        int fg;
+        int bg;
+        switch (d.status == null ? "" : d.status) {
+            case "3": fg = 0xFF3058F0; bg = 0xFFEEF2FF; break;
+            case "4": fg = 0xFFD9A300; bg = 0xFFFFF7DB; break;
+            case "5": fg = 0xFF12A98A; bg = 0xFFE6F9F4; break;
+            case "6": fg = 0xFFF27822; bg = 0xFFFFF0E5; break;
+            case "7": fg = 0xFFEC4440; bg = 0xFFFDECEC; break;
+            default: fg = 0xFF999999; bg = 0xFFF2F3F5; break;
+        }
+        GradientDrawable chipBg = new GradientDrawable();
+        chipBg.setColor(bg);
+        chipBg.setCornerRadius(dp(10));
+        chip.setBackground(chipBg);
+        chip.setTextColor(fg);
+        sub.addView(chip);
+
+        if ("1".equals(d.type)) {
+            TextView typeTv = new TextView(this);
+            typeTv.setText("学分申报");
+            typeTv.setTextColor(Color.parseColor("#999999"));
+            typeTv.setTextSize(11);
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            tp.leftMargin = dp(6);
+            sub.addView(typeTv, tp);
+        }
+        left.addView(sub);
+        card.addView(left);
+
+        TextView credit = new TextView(this);
+        String c = d.credit == null ? "" : d.credit.trim();
+        boolean hasCredit = !c.isEmpty() && !"0".equals(c) && !"0.0".equals(c) && !"--".equals(c);
+        credit.setText(hasCredit ? (c + " 分") : "--");
+        credit.setTextColor(hasCredit ? ContextCompat.getColor(this, R.color.primary) : Color.parseColor("#999999"));
+        credit.setTextSize(14);
+        credit.setTypeface(null, Typeface.BOLD);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.leftMargin = dp(10);
+        card.addView(credit, clp);
+        return card;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
     private void updateTopTabColors(String active) {
@@ -879,6 +1112,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void switchToNotifications() {
         updateTabColors(1);
+        currentTopTab = "other";
+        achievementRequestSeq++;
         if (topTabsLayout != null) topTabsLayout.setVisibility(View.GONE);
         if (webHost != null) webHost.setVisibility(View.GONE);
         if (contentHost != null) contentHost.setVisibility(View.VISIBLE);
@@ -917,6 +1152,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void switchToSettings() {
         updateTabColors(2);
+        currentTopTab = "other";
+        achievementRequestSeq++;
         if (topTabsLayout != null) topTabsLayout.setVisibility(View.GONE);
         if (webHost != null) webHost.setVisibility(View.GONE);
         if (contentHost != null) contentHost.setVisibility(View.VISIBLE);
@@ -1575,6 +1812,11 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onBackPressed() {
         try {
+            if ("achievement".equals(currentTopTab) && contentHost != null
+                    && contentHost.getVisibility() == View.VISIBLE) {
+                switchToHome();
+                return;
+            }
             if (webHost != null && webHost.getVisibility() == View.VISIBLE) {
                 if (webView != null && webView.canGoBack()) {
                     webView.goBack();
