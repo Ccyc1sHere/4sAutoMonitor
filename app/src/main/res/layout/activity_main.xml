@@ -68,7 +68,7 @@
             android:text="活动监控"
             android:gravity="center"
             android:textColor="@color/primary"
-            android:textSize="14sp"
+            android:textSize="13sp"
             android:textStyle="bold"
             android:background="#EEF4FF" />
 
@@ -80,7 +80,7 @@
             android:text="我的成就"
             android:gravity="center"
             android:textColor="@color/text_secondary"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
         <TextView
             android:id="@+id/tabPortal"
@@ -90,7 +90,17 @@
             android:text="平台首页"
             android:gravity="center"
             android:textColor="@color/text_secondary"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/tabSignin"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:text="签到助手"
+            android:gravity="center"
+            android:textColor="@color/text_secondary"
+            android:textSize="13sp" />
     </LinearLayout>
 
     <View

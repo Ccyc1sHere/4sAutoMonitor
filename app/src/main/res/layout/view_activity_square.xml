@@ -109,6 +109,16 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:text="正在进行的活动"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp"
+                android:padding="10dp"
+                android:clickable="true"
+                android:focusable="true" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:text="审核中"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp"
@@ -133,6 +143,57 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp"
                 android:padding="10dp"
+                android:clickable="true"
+                android:focusable="true" />
+        </LinearLayout>
+    </HorizontalScrollView>
+
+    <!-- “已报名”的二级筛选，仅选中已报名时显示 -->
+    <HorizontalScrollView
+        android:id="@+id/subFilterRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:scrollbars="none"
+        android:paddingHorizontal="12dp"
+        android:layout_marginBottom="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/subFilterTabs"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:background="@color/white">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="全部已报名"
+                android:textColor="@color/white"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:background="@color/primary"
+                android:padding="8dp"
+                android:clickable="true"
+                android:focusable="true" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="正在签到的报名活动"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp"
+                android:padding="8dp"
+                android:clickable="true"
+                android:focusable="true" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="已经结束（已报名）"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp"
+                android:padding="8dp"
                 android:clickable="true"
                 android:focusable="true" />
         </LinearLayout>

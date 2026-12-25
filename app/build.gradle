@@ -11,9 +11,9 @@ android {
         minSdk 26
         targetSdk 35
         versionCode (project.hasProperty('appVersionCode')
-                ? project.property('appVersionCode').toInteger() : 19)
+                ? project.property('appVersionCode').toInteger() : 20)
         versionName (project.hasProperty('appVersionName')
-                ? project.property('appVersionName').toString() : "2.1.0")
+                ? project.property('appVersionName').toString() : "3.0.0")
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }

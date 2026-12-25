@@ -25,6 +25,14 @@ public final class CryptoUtils {
         return aesCbcZeroPaddingEncrypt(password, STATIC_KEY, STATIC_KEY);
     }
 
+    public static String encryptTimestamp(long ms) {
+        return aesCbcZeroPaddingEncrypt(String.valueOf(ms), STATIC_KEY, STATIC_KEY);
+    }
+
+    public static String decryptTimestamp(String encrypted) {
+        return decryptSecretKey(encrypted);
+    }
+
     public static String decryptSecretKey(String encrypted) {
         return aesCbcZeroPaddingDecrypt(encrypted, STATIC_KEY, STATIC_KEY);
     }

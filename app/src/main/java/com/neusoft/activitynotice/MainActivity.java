@@ -67,8 +67,12 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -89,7 +93,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvRelogin;
     private TextView tabHome, tabNotif, tabSettings;
     private LinearLayout topTabsLayout;
-    private TextView tabMonitor, tabAchievement, tabPortal;
+    private TextView tabMonitor, tabAchievement, tabPortal, tabSignin;
     private WebView webView;
     private String currentTopTab = "monitor";
     private String webTargetUrl = "";
@@ -111,6 +115,19 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout activityListContainer;
     private TextView tvEmpty, tvPageInfo, tvSquareMonitor;
     private String currentFilter = "未报名";
+    private String currentSubFilter = "全部已报名";
+    private LinearLayout activityFilterTabs;
+    private LinearLayout activitySubFilterTabs;
+    private View activitySubFilterRow;
+    private SigninRepository signinRepo;
+    private SigninPageController signinController;
+    private final Map<String, SigninRepository.SignRec> signinMap = new HashMap<>();
+    private final Map<String, Boolean> memberSigned = new HashMap<>();
+    private final Set<String> signinCheckedIds = new HashSet<>();
+    private final Set<String> memberCheckedIds = new HashSet<>();
+    private String lastRenderSignature = "";
+    private long lastSigninFetchAt = 0;
+    private boolean signinFetching = false;
     private String searchKeyword = "";
     private List<ActivityRepository.ActivityItem> allActivities = new ArrayList<>();
     /** 当前筛选后展示的活动，详情补全只针对这些条目 */
@@ -158,6 +175,7 @@ public class MainActivity extends AppCompatActivity {
             prefs = new PrefsManager(this);
             repo = new ActivityRepository(this);
             achievementRepo = new AchievementRepository(this);
+            signinRepo = new SigninRepository(this);
             notif = new NotificationHelper(this);
             notifStore = new NotifStore(this);
 
@@ -188,6 +206,7 @@ public class MainActivity extends AppCompatActivity {
             tabMonitor = findViewById(R.id.tabMonitor);
             tabAchievement = findViewById(R.id.tabAchievement);
             tabPortal = findViewById(R.id.tabPortal);
+            tabSignin = findViewById(R.id.tabSignin);
             webHost = findViewById(R.id.webHost);
             findViewById(R.id.tvRefresh).setOnClickListener(v -> {
                 if (webHost != null && webHost.getVisibility() == View.VISIBLE) {
@@ -196,6 +215,10 @@ public class MainActivity extends AppCompatActivity {
                 }
                 if ("achievement".equals(currentTopTab)) {
                     loadAchievement();
+                    return;
+                }
+                if ("signin".equals(currentTopTab)) {
+                    if (signinController != null) signinController.quickCheck();
                     return;
                 }
                 if (session.isLoggedIn()) loadActivities(true);
@@ -208,6 +231,7 @@ public class MainActivity extends AppCompatActivity {
             if (tabMonitor != null) tabMonitor.setOnClickListener(v -> switchToHome());
             if (tabAchievement != null) tabAchievement.setOnClickListener(v -> switchToAchievement());
             if (tabPortal != null) tabPortal.setOnClickListener(v -> switchToWebPage("portal"));
+            if (tabSignin != null) tabSignin.setOnClickListener(v -> switchToSignin());
 
             requestNotificationPermission();
 
@@ -265,6 +289,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void switchToHome() {
+        pauseSigninPage();
         updateTabColors(0);
         if (SessionRecoveryManager.get(this).isManualRequired() || !session.isLoggedIn()) {
             openLogin();
@@ -282,6 +307,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** 顶部切换：平台首页（WebView 内嵌，注入当前账号令牌） */
     private void switchToWebPage(String page) {
+        pauseSigninPage();
         if (SessionRecoveryManager.get(this).isManualRequired() || !session.isLoggedIn()) {
             openLogin();
             return;
@@ -307,6 +333,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** 顶部切换：我的成就（原生界面，不走 WebView） */
     private void switchToAchievement() {
+        pauseSigninPage();
         if (SessionRecoveryManager.get(this).isManualRequired() || !session.isLoggedIn()) {
             openLogin();
             return;
@@ -529,6 +556,50 @@ public class MainActivity extends AppCompatActivity {
         return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    private void pauseSigninPage() {
+        if (signinController != null) {
+            signinController.setActive(false);
+            signinController.stop();
+            signinController = null;
+        }
+    }
+
+    /** 顶部切换：签到助手（原生页面） */
+    private void switchToSignin() {
+        if (SessionRecoveryManager.get(this).isManualRequired() || !session.isLoggedIn()) {
+            openLogin();
+            return;
+        }
+        updateTabColors(0);
+        currentTopTab = "signin";
+        achievementRequestSeq++;
+        if (topTabsLayout != null) topTabsLayout.setVisibility(View.VISIBLE);
+        if (webHost != null) webHost.setVisibility(View.GONE);
+        if (contentHost != null) contentHost.setVisibility(View.VISIBLE);
+        updateTopTabColors("signin");
+        tvTitle.setText("签到助手");
+        try {
+            contentHost.removeAllViews();
+            View view = LayoutInflater.from(this).inflate(R.layout.view_signin, null);
+            SigninPageController.Host host = new SigninPageController.Host() {
+                @Override public List<ActivityRepository.ActivityItem> getActivities() { return allActivities; }
+                @Override public Map<String, SigninRepository.SignRec> getSigninMap() { return signinMap; }
+                @Override public Map<String, Boolean> getMemberSigned() { return memberSigned; }
+                @Override public void onSigninDataChanged() {
+                    if ("monitor".equals(currentTopTab)) renderActivities();
+                }
+                @Override public void requestSigninRefresh(boolean force) { refreshSigninData(force); }
+            };
+            signinController = new SigninPageController(this, view, host);
+            contentHost.addView(view, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            currentView = view;
+            signinController.setActive(true);
+        } catch (Throwable t) {
+            Log.e(TAG, "switchToSignin 异常", t);
+        }
+    }
+
     private void updateTopTabColors(String active) {
         if (tabMonitor == null) return;
         int primary = ContextCompat.getColor(this, R.color.primary);
@@ -538,6 +609,7 @@ public class MainActivity extends AppCompatActivity {
         boolean m = "monitor".equals(active);
         boolean a = "achievement".equals(active);
         boolean p = "portal".equals(active);
+        boolean s = "signin".equals(active);
         tabMonitor.setTextColor(m ? primary : secondary);
         tabAchievement.setTextColor(a ? primary : secondary);
         tabPortal.setTextColor(p ? primary : secondary);
@@ -547,6 +619,11 @@ public class MainActivity extends AppCompatActivity {
         tabMonitor.setBackgroundColor(m ? selBg : white);
         tabAchievement.setBackgroundColor(a ? selBg : white);
         tabPortal.setBackgroundColor(p ? selBg : white);
+        if (tabSignin != null) {
+            tabSignin.setTextColor(s ? primary : secondary);
+            tabSignin.setTypeface(null, s ? Typeface.BOLD : Typeface.NORMAL);
+            tabSignin.setBackgroundColor(s ? selBg : white);
+        }
     }
 
     private void ensureWebView() {
@@ -686,6 +763,10 @@ public class MainActivity extends AppCompatActivity {
             EditText etSearch = view.findViewById(R.id.etSearch);
             Button btnSearch = view.findViewById(R.id.btnSearch);
             LinearLayout tabs = view.findViewById(R.id.filterTabs);
+            activityFilterTabs = tabs;
+            activitySubFilterTabs = view.findViewById(R.id.subFilterTabs);
+            activitySubFilterRow = view.findViewById(R.id.subFilterRow);
+            lastRenderSignature = "";
 
             // 搜索
             btnSearch.setOnClickListener(v -> {
@@ -703,16 +784,31 @@ public class MainActivity extends AppCompatActivity {
                 }
             });
 
-            // 筛选标签
+            // 筛选标签（主筛选 + “已报名”二级筛选）
             for (int i = 0; i < tabs.getChildCount(); i++) {
                 final int idx = i;
                 tabs.getChildAt(i).setOnClickListener(v -> {
                     currentFilter = ((TextView) v).getText().toString().replaceAll("\\d+", "").trim();
-                    applyFilterTabStyle(tabs, idx);
+                    if ("已报名".equals(currentFilter)) currentSubFilter = "全部已报名";
+                    updateFilterUi();
                     renderActivities();
+                    if ("已报名".equals(currentFilter) || "正在进行的活动".equals(currentFilter)) {
+                        refreshSigninData(false);
+                    }
                 });
             }
-            // 开屏默认展示"未报名"，高亮对应标签
+            if (activitySubFilterTabs != null) {
+                for (int i = 0; i < activitySubFilterTabs.getChildCount(); i++) {
+                    final int sidx = i;
+                    activitySubFilterTabs.getChildAt(i).setOnClickListener(v -> {
+                        currentFilter = "已报名";
+                        currentSubFilter = ((TextView) v).getText().toString().trim();
+                        updateFilterUi();
+                        renderActivities();
+                        refreshSigninData(false);
+                    });
+                }
+            }
             int selectedIndex = 0;
             for (int i = 0; i < tabs.getChildCount(); i++) {
                 String tabText = ((TextView) tabs.getChildAt(i)).getText().toString();
@@ -722,6 +818,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             applyFilterTabStyle(tabs, selectedIndex);
+            updateFilterUi();
 
             swipeRefresh.setOnRefreshListener(() -> loadActivities(true));
             contentHost.addView(view, new FrameLayout.LayoutParams(
@@ -780,8 +877,112 @@ public class MainActivity extends AppCompatActivity {
                     startDetailEnrichment();
                 }
                 updateSquareMonitorText();
+                refreshSigninData(false);
             });
         }).start();
+    }
+
+    private void updateFilterUi() {
+        if (activityFilterTabs != null) {
+            int mainIdx = 0;
+            for (int i = 0; i < activityFilterTabs.getChildCount(); i++) {
+                if (((TextView) activityFilterTabs.getChildAt(i)).getText().toString().trim().equals(currentFilter)) {
+                    mainIdx = i;
+                    break;
+                }
+            }
+            applyFilterTabStyle(activityFilterTabs, mainIdx);
+        }
+        boolean showSub = "已报名".equals(currentFilter);
+        if (activitySubFilterRow != null) {
+            activitySubFilterRow.setVisibility(showSub ? View.VISIBLE : View.GONE);
+        }
+        if (showSub && activitySubFilterTabs != null) {
+            int subIdx = 0;
+            for (int i = 0; i < activitySubFilterTabs.getChildCount(); i++) {
+                if (((TextView) activitySubFilterTabs.getChildAt(i)).getText().toString().trim().equals(currentSubFilter)) {
+                    subIdx = i;
+                    break;
+                }
+            }
+            applyFilterTabStyle(activitySubFilterTabs, subIdx);
+        }
+    }
+
+    private long activityStartOf(ActivityRepository.ActivityItem item) {
+        long v = item.activityStart;
+        SigninRepository.SignRec rec = signinMap.get(item.id);
+        if (v <= 0 && rec != null) v = rec.activityStartTime;
+        return v;
+    }
+
+    private long activityEndOf(ActivityRepository.ActivityItem item) {
+        long v = item.activityEnd;
+        SigninRepository.SignRec rec = signinMap.get(item.id);
+        if (v <= 0 && rec != null) v = rec.activityEndTime;
+        return v;
+    }
+
+    private boolean itemInSignin(ActivityRepository.ActivityItem item, long now) {
+        SigninRepository.SignRec rec = signinMap.get(item.id);
+        long s = rec != null && rec.signInStartTime > 0 ? rec.signInStartTime : item.signStart;
+        long e = rec != null && rec.signInEndTime > 0 ? rec.signInEndTime : item.signEnd;
+        return s > 0 && e > 0 && s <= now && now < e;
+    }
+
+    /** 只刷新己方已报名活动：新报名立即查，其余按 55 秒节流，最多 3 并发。 */
+    private void refreshSigninData(boolean force) {
+        if (allActivities == null || signinRepo == null) return;
+        final List<ActivityRepository.ActivityItem> regs = new ArrayList<>();
+        final List<String> allIds = new ArrayList<>();
+        final List<String> newIds = new ArrayList<>();
+        for (ActivityRepository.ActivityItem it : allActivities) {
+            if (!"1".equals(it.status) || SigninRepository.normalizeId(it.id).isEmpty()) continue;
+            regs.add(it);
+            allIds.add(it.id);
+            if (!signinCheckedIds.contains(it.id)) newIds.add(it.id);
+        }
+        if (allIds.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        final List<String> idsToFetch;
+        if (force) idsToFetch = new ArrayList<>(allIds);
+        else if (!newIds.isEmpty()) idsToFetch = new ArrayList<>(newIds);
+        else {
+            if (now - lastSigninFetchAt < 55000) return;
+            idsToFetch = new ArrayList<>(allIds);
+        }
+        final List<ActivityRepository.ActivityItem> memberFetch = new ArrayList<>();
+        for (ActivityRepository.ActivityItem it : regs) {
+            if (it.registerId == null || it.registerId.isEmpty()) continue;
+            if (force || idsToFetch.contains(it.id) || !memberCheckedIds.contains(it.id)) memberFetch.add(it);
+        }
+        if (signinFetching) return;
+        signinFetching = true;
+        lastSigninFetchAt = now;
+        new Thread(() -> {
+            Map<String, SigninRepository.SignRec> map = new HashMap<>();
+            Map<String, Boolean> member = new HashMap<>();
+            try {
+                map = signinRepo.fetchMany(idsToFetch);
+                for (ActivityRepository.ActivityItem it : memberFetch) {
+                    Boolean signed = signinRepo.fetchMemberSigned(it.id, it.registerId);
+                    if (signed != null) member.put(it.id, signed);
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "refreshSigninData 异常", t);
+            }
+            final Map<String, SigninRepository.SignRec> mapFinal = map;
+            final Map<String, Boolean> memberFinal = member;
+            runOnUiThread(() -> {
+                signinFetching = false;
+                signinMap.putAll(mapFinal);
+                signinCheckedIds.addAll(idsToFetch);
+                memberSigned.putAll(memberFinal);
+                memberCheckedIds.addAll(memberFinal.keySet());
+                if ("monitor".equals(currentTopTab)) renderActivities();
+                if (signinController != null) signinController.onDataUpdated();
+            });
+        }, "SigninRefresh").start();
     }
 
     private void applyFilterTabStyle(LinearLayout tabs, int selectedIndex) {
@@ -811,6 +1012,28 @@ public class MainActivity extends AppCompatActivity {
 
             List<ActivityRepository.ActivityItem> filtered = filterActivities();
             visibleActivities = filtered;
+            long sigNow = System.currentTimeMillis();
+            StringBuilder sig = new StringBuilder();
+            sig.append(currentFilter).append('|').append(currentSubFilter).append('|')
+                    .append(searchKeyword).append('|').append(prefs.getSortPrimary()).append('|')
+                    .append(prefs.getSortSecondary());
+            for (ActivityRepository.ActivityItem it : filtered) {
+                sig.append('|').append(it.id).append(',').append(it.status).append(',')
+                        .append(it.name).append(',').append(it.activityText).append(',')
+                        .append(it.signText).append(',').append(it.place).append(',')
+                        .append(it.credits).append(',').append(it.full).append(',')
+                        .append(itemInSignin(it, sigNow));
+            }
+            String signature = sig.toString();
+            int totalNow = repo.getLastTotal();
+            if (totalNow <= 0) totalNow = allActivities.size();
+            if (signature.equals(lastRenderSignature)
+                    && (activityListContainer.getChildCount() > 1
+                    || (filtered.isEmpty() && tvEmpty.getVisibility() == View.VISIBLE))) {
+                tvPageInfo.setText("共 " + totalNow + " 条 · 当前 " + filtered.size() + " 条");
+                return;
+            }
+            lastRenderSignature = signature;
             if (filtered.isEmpty()) {
                 tvEmpty.setVisibility(View.VISIBLE);
                 tvEmpty.setText(searchKeyword.isEmpty() ? "暂无活动" : "未找到匹配的活动");
@@ -839,11 +1062,26 @@ public class MainActivity extends AppCompatActivity {
             // 实测状态映射（来自网页筛选标签的真实 status 参数）：
             // 4=未报名  0=审核中  1=已报名  2=报名失败  3=取消报名
             String st = item.status == null ? "" : item.status;
+            long now = System.currentTimeMillis();
             boolean match;
             switch (currentFilter) {
                 case "未报名": match = "4".equals(st); break;
                 case "审核中": match = "0".equals(st); break;
-                case "已报名": match = "1".equals(st); break;
+                case "已报名":
+                    match = "1".equals(st);
+                    if (match && "正在签到的报名活动".equals(currentSubFilter)) {
+                        match = itemInSignin(item, now);
+                    } else if (match && "已经结束（已报名）".equals(currentSubFilter)) {
+                        long end = activityEndOf(item);
+                        match = end > 0 && end <= now;
+                    }
+                    break;
+                case "正在进行的活动": {
+                    long start = activityStartOf(item);
+                    long end = activityEndOf(item);
+                    match = start > 0 && end > 0 && start <= now && now < end;
+                    break;
+                }
                 case "报名失败": match = "2".equals(st); break;
                 case "取消报名": match = "3".equals(st); break;
                 default: match = true;
@@ -1111,6 +1349,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void switchToNotifications() {
+        pauseSigninPage();
         updateTabColors(1);
         currentTopTab = "other";
         achievementRequestSeq++;
@@ -1151,6 +1390,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void switchToSettings() {
+        pauseSigninPage();
         updateTabColors(2);
         currentTopTab = "other";
         achievementRequestSeq++;
@@ -1193,6 +1433,26 @@ public class MainActivity extends AppCompatActivity {
         Button btnScanNow = view.findViewById(R.id.btnScanNow);
         Button btnCheckUpdate = view.findViewById(R.id.btnCheckUpdate);
         TextView tvCurrentVersion = view.findViewById(R.id.tvCurrentVersion);
+        Switch swAutoSignin = view.findViewById(R.id.switchAutoSignin);
+        EditText etAutoSigninAccount = view.findViewById(R.id.etAutoSigninAccount);
+        EditText etAutoSigninPassword = view.findViewById(R.id.etAutoSigninPassword);
+        swAutoSignin.setChecked(prefs.isAutoSigninEnabled());
+        etAutoSigninAccount.setText(prefs.getAutoSigninAccount());
+        etAutoSigninPassword.setText(prefs.getAutoSigninPassword());
+        swAutoSignin.setOnCheckedChangeListener((b, v) -> {
+            prefs.setAutoSigninEnabled(v);
+            Toast.makeText(this, v ? "自动签到已开启（最多尝试 3 次）" : "自动签到已关闭", Toast.LENGTH_SHORT).show();
+        });
+        etAutoSigninAccount.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            public void afterTextChanged(Editable s) { prefs.setAutoSigninAccount(s == null ? "" : s.toString().trim()); }
+        });
+        etAutoSigninPassword.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            public void afterTextChanged(Editable s) { prefs.setAutoSigninPassword(s == null ? "" : s.toString()); }
+        });
 
         swMonitor.setChecked(prefs.isMonitorEnabled());
         swNew.setChecked(prefs.notifyNew());
@@ -1812,8 +2072,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onBackPressed() {
         try {
-            if ("achievement".equals(currentTopTab) && contentHost != null
-                    && contentHost.getVisibility() == View.VISIBLE) {
+            if (("achievement".equals(currentTopTab) || "signin".equals(currentTopTab))
+                    && contentHost != null && contentHost.getVisibility() == View.VISIBLE) {
                 switchToHome();
                 return;
             }

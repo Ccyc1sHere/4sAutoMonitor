@@ -212,4 +212,43 @@ public class PrefsManager {
                 .putInt(KEY_RECOVERY_FAIL_COUNT, 0)
                 .apply();
     }
+
+    // ------------------------------------------------------------ 签到助手 / 自动签到
+    public String getSigninCollegeCode() {
+        return prefs.getString("signin_college_code", "1891357079404257281");
+    }
+    public void setSigninCollegeCode(String v) {
+        prefs.edit().putString("signin_college_code", v == null ? "" : v.trim()).apply();
+    }
+    public String getSigninSignCodeTpl() {
+        return prefs.getString("signin_sign_code_tpl", "{infoId}{collegeCode}1");
+    }
+    public void setSigninSignCodeTpl(String v) {
+        prefs.edit().putString("signin_sign_code_tpl", v == null ? "" : v.trim()).apply();
+    }
+    /** 自动签到默认关闭。 */
+    public boolean isAutoSigninEnabled() {
+        return prefs.getBoolean("auto_signin_enabled", false);
+    }
+    public void setAutoSigninEnabled(boolean v) {
+        prefs.edit().putBoolean("auto_signin_enabled", v).apply();
+    }
+    public String getAutoSigninAccount() {
+        return prefs.getString("auto_signin_account", "26010420413");
+    }
+    public void setAutoSigninAccount(String v) {
+        prefs.edit().putString("auto_signin_account", v == null ? "" : v.trim()).apply();
+    }
+    public String getAutoSigninPassword() {
+        return prefs.getString("auto_signin_password", "MWF68pil##");
+    }
+    public void setAutoSigninPassword(String v) {
+        prefs.edit().putString("auto_signin_password", v == null ? "" : v).apply();
+    }
+    public int getSigninWatchPeriodSec() {
+        return Math.max(45, prefs.getInt("signin_watch_period_sec", 60));
+    }
+    public void setSigninWatchPeriodSec(int v) {
+        prefs.edit().putInt("signin_watch_period_sec", Math.max(45, Math.min(600, v))).apply();
+    }
 }

@@ -86,9 +86,12 @@ public class AuthRepository {
                 challenge.error = response.error == null ? "验证码请求失败" : response.error;
                 return challenge;
             }
-            String repCode = response.json.optString("repCode", "");
-            if (!"0000".equals(repCode)) {
-                challenge.error = response.json.optString("repMsg", "验证码获取失败");
+            String repCode = response.json.has("repCode")
+                    ? response.json.optString("repCode", "") : response.json.optString("code", "");
+            if (!("0000".equals(repCode) || "200".equals(repCode) || "0".equals(repCode))) {
+                String msg = response.json.optString("repMsg", "");
+                if (msg.isEmpty()) msg = response.json.optString("msg", "验证码获取失败");
+                challenge.error = msg;
                 return challenge;
             }
             JSONObject data = response.json.optJSONObject("repData");
@@ -143,9 +146,17 @@ public class AuthRepository {
                 result.message = response.error == null ? "验证码校验失败" : response.error;
                 return result;
             }
-            String repCode = response.json.optString("repCode", "");
-            if (!"0000".equals(repCode)) {
-                result.message = response.json.optString("repMsg", "验证码不正确");
+            boolean okCode;
+            if (response.json.has("repCode")) {
+                okCode = "0000".equals(response.json.optString("repCode", ""));
+            } else {
+                String c = response.json.optString("code", "");
+                okCode = "200".equals(c) || "0".equals(c);
+            }
+            if (!okCode) {
+                String msg = response.json.optString("repMsg", "");
+                if (msg.isEmpty()) msg = response.json.optString("msg", "验证码不正确");
+                result.message = msg;
                 return result;
             }
             String plain = challenge.token + "---" + pointJson;
